@@ -8,16 +8,16 @@ Adds a "Close button behavior" setting and points the updater at this fork.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  src/CMakeLists.txt                        |   2 +
- src/common/CloseButtonBehavior.hpp        |  34 ++++
+ src/common/CloseButtonBehavior.hpp        |  34 +++
  src/common/TrayFork.hpp                   |  20 ++
  src/main.cpp                              |   6 +
  src/singletons/Settings.hpp               |   5 +
- src/singletons/Updates.cpp                |  10 +-
- src/widgets/CloseToTray.cpp               | 231 ++++++++++++++++++++++
+ src/singletons/Updates.cpp                |  17 +-
+ src/widgets/CloseToTray.cpp               | 243 ++++++++++++++++++++++
  src/widgets/CloseToTray.hpp               |  26 +++
  src/widgets/Window.cpp                    |   9 +-
  src/widgets/settingspages/GeneralPage.cpp |   6 +
- 10 files changed, 343 insertions(+), 6 deletions(-)
+ 10 files changed, 360 insertions(+), 8 deletions(-)
  create mode 100644 src/common/CloseButtonBehavior.hpp
  create mode 100644 src/common/TrayFork.hpp
  create mode 100644 src/widgets/CloseToTray.cpp
@@ -150,7 +150,7 @@ index ee2fbd5eb56319ee346f43229ad9eb1c01141a59..02da2e7cf90e43150d1e111fc711c68a
                                           true};
  
 diff --git a/src/singletons/Updates.cpp b/src/singletons/Updates.cpp
-index 3d4f8d18af8c924319713ec99b01b75c5531ec87..2c03c926744d0466d5b2975c8ff7c42b4d7ba42e 100644
+index 3d4f8d18af8c924319713ec99b01b75c5531ec87..493994f937328f087b6ebdbacfde4aa7420278dd 100644
 --- a/src/singletons/Updates.cpp
 +++ b/src/singletons/Updates.cpp
 @@ -9,6 +9,7 @@
@@ -179,7 +179,29 @@ index 3d4f8d18af8c924319713ec99b01b75c5531ec87..2c03c926744d0466d5b2975c8ff7c42b
      , updateGuideLink_("https://chatterino.com")
  {
      qCDebug(chatterinoUpdate) << "init UpdateManager";
-@@ -443,9 +444,8 @@ void Updates::checkForUpdates()
+@@ -89,8 +90,10 @@ Updates::Updates(const Modes &modes_, const Paths &paths_, Settings &settings)
+ /// Checks if the online version is newer or older than the current version.
+ bool Updates::isDowngradeOf(const QString &online, const QString &current)
+ {
++    // The parser doesn't support build metadata ("+tray.1")
+     semver::version onlineVersion;
+-    if (!onlineVersion.from_string_noexcept(online.toStdString()))
++    if (!onlineVersion.from_string_noexcept(
++            online.section('+', 0, 0).toStdString()))
+     {
+         qCWarning(chatterinoUpdate) << "Unable to parse online version"
+                                     << online << "into a proper semver string";
+@@ -98,7 +101,8 @@ bool Updates::isDowngradeOf(const QString &online, const QString &current)
+     }
+ 
+     semver::version currentVersion;
+-    if (!currentVersion.from_string_noexcept(current.toStdString()))
++    if (!currentVersion.from_string_noexcept(
++            current.section('+', 0, 0).toStdString()))
+     {
+         qCWarning(chatterinoUpdate) << "Unable to parse current version"
+                                     << current << "into a proper semver string";
+@@ -443,9 +447,8 @@ void Updates::checkForUpdates()
      auto apiVersion = std::make_shared<uint8_t>(3);
      constexpr auto maxApiVersion =
          3;  // don't try v4 yet (we don't know the API scheme yet)
@@ -193,10 +215,10 @@ index 3d4f8d18af8c924319713ec99b01b75c5531ec87..2c03c926744d0466d5b2975c8ff7c42b
      auto onError = std::make_shared<std::function<void(NetworkResult)>>();
 diff --git a/src/widgets/CloseToTray.cpp b/src/widgets/CloseToTray.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a3107712f085014602b40f0ae9b45b0c82efe59
+index 0000000000000000000000000000000000000000..e7a0a1099d0cd41b1ca636703b227ea9dd50f713
 --- /dev/null
 +++ b/src/widgets/CloseToTray.cpp
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,243 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -284,6 +306,13 @@ index 0000000000000000000000000000000000000000..5a3107712f085014602b40f0ae9b45b0
 +                             }
 +                         });
 +
++        // The window isn't necessarily destroyed on exit. Without this, the icon
++        // could linger, and starting Chatterino again while this instance is
++        // still shutting down would do nothing.
++        QObject::connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
++            this->removeFromTray();
++        });
++
 +        window.installEventFilter(this);
 +    }
 +
@@ -315,9 +344,7 @@ index 0000000000000000000000000000000000000000..5a3107712f085014602b40f0ae9b45b0
 +            this->hidden_ = false;
 +            QApplication::setQuitOnLastWindowClosed(
 +                this->quitOnLastWindowClosed_);
-+            this->showNotifier_.reset();
-+            this->showEvent_.reset();
-+            this->icon_.hide();
++            this->removeFromTray();
 +        }
 +        return QObject::eventFilter(watched, event);
 +    }
@@ -331,6 +358,13 @@ index 0000000000000000000000000000000000000000..5a3107712f085014602b40f0ae9b45b0
 +        this->window_.show();
 +        this->window_.raise();
 +        this->window_.activateWindow();
++    }
++
++    void removeFromTray()
++    {
++        this->showNotifier_.reset();
++        this->showEvent_.reset();
++        this->icon_.hide();
 +    }
 +
 +    void listenForOtherInstances()

@@ -53,7 +53,7 @@ app=$(sed -n 's/.*CHATTERINO_VERSION = QStringLiteral("\([0-9.]*\)").*/\1/p' \
     "$src/src/common/Version.hpp")
 # Build with the same Qt and Conan versions as upstream.
 qt=$(grep -A1 -- '- os: windows-latest' "$src/.github/workflows/build.yml" |
-    sed -n 's/.*qt-version: *"\{0,1\}\([0-9.]*\).*/\1/p' | head -n1)
+    sed -n 's/.*qt-version: *"\{0,1\}\([0-9.]*\).*/\1/p' | head -n1 || true)
 conan=$(sed -n 's/^ *CONAN_VERSION: *"\{0,1\}\([0-9.]*\).*/\1/p' \
     "$src/.github/workflows/build.yml" | head -n1)
 for name in revision app qt conan; do
