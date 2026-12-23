@@ -97,8 +97,6 @@ jobs:
         with:
           arch: x64
 
-      # Without sccache, the build uses the runner's ccache, which can't handle
-      # llvm-rc
       - name: Setup sccache
         uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
         with:
@@ -148,7 +146,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          # CCACHE_FOUND: if there's a ccache in the PATH, rapidjson uses it for
+          # all targets, but it can't handle llvm-rc
           cmake `
+              -DCCACHE_FOUND=OFF `
               -G Ninja `
               -DCMAKE_CXX_COMPILER=clang-cl `
               -DCMAKE_C_COMPILER=clang-cl `
@@ -165,7 +166,7 @@ jobs:
               -DCHATTERINO_SPELLCHECK=On `
               -DCHATTERINO_EXTRA_BUILD_STRING="Close-to-tray build $Env:VERSION" `
               ..
-          ninja
+          ninja -k 0
           ninja chatterino-crash-handler
           New-Item -ItemType Directory -Force Chatterino2/crashpad | Out-Null
           Copy-Item bin/crashpad/crashpad-handler.exe Chatterino2/crashpad/
