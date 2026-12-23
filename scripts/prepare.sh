@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Finds the newest stable Chatterino7 release and applies our patch to it.
+#
+# Usage: scripts/prepare.sh <work directory> [upstream tag]
+#
+# Results are written as key=value lines to $GITHUB_OUTPUT (or stdout):
+#   upstream_tag, release_tag, version, needs_build, qt_version, conan_version
+# The re-generated patch ends up in <work directory>/patches.
+set -euo pipefail
+
+UPSTREAM=SevenTV/chatterino7
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$1
+tag=${2:-}
+out=${GITHUB_OUTPUT:-/dev/stdout}
+
+if [ -z "$tag" ]; then
+    # Some upstream betas aren't marked as pre-releases, so check the name too.
+    tag=$(gh api "repos/$UPSTREAM/releases?per_page=50" --jq '
+        [.[] | select((.prerelease or .draft) | not)
+             | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+        | sort_by(.published_at) | last | .tag_name // ""')
+fi
+if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "::error::No usable upstream release found (got '$tag')"
+    exit 1
+fi
+echo "Upstream release: $tag"
+echo "upstream_tag=$tag" >> "$out"
+
+mkdir -p "$work"
+src=$work/source
+# The whole history is needed to merge the patch if it doesn't apply directly.
+git clone --quiet --filter=blob:none "https://github.com/$UPSTREAM.git" "$src"
+git -C "$src" -c advice.detachedHead=false checkout --quiet "$tag"
+git -C "$src" config user.name "${GIT_USER_NAME:-chatterino7-tray}"
+git -C "$src" config user.email "${GIT_USER_EMAIL:-actions@users.noreply.github.com}"
+
+if ! git -C "$src" am --3way "$root"/patches/*.patch; then
+    echo "::error::The patch conflicts with $tag"
+    git -C "$src" diff --name-only --diff-filter=U
+    exit 1
+fi
+
+mkdir -p "$work/patches"
+git -C "$src" format-patch --quiet --zero-commit -N --no-signature --full-index \
+    -o "$(cd "$work/patches" && pwd)" "$tag..HEAD"
+
+revision=$(sed -n 's/^#define CHATTERINO_TRAY_REVISION "\([0-9]*\)"$/\1/p' \
+    "$src/src/common/TrayFork.hpp")
+# Upstream's version is what the application compares, not the tag.
+app=$(sed -n 's/.*CHATTERINO_VERSION = QStringLiteral("\([0-9.]*\)").*/\1/p' \
+    "$src/src/common/Version.hpp")
+# Build with the same Qt and Conan versions as upstream.
+qt=$(grep -A1 -- '- os: windows-latest' "$src/.github/workflows/build.yml" |
+    sed -n 's/.*qt-version: *"\{0,1\}\([0-9.]*\).*/\1/p' | head -n1)
+conan=$(sed -n 's/^ *CONAN_VERSION: *"\{0,1\}\([0-9.]*\).*/\1/p' \
+    "$src/.github/workflows/build.yml" | head -n1)
+for name in revision app qt conan; do
+    if [ -z "${!name}" ]; then
+        echo "::error::Couldn't determine '$name' from the $tag source"
+        exit 1
+    fi
+done
+
+release_tag="$tag-tray.$revision"
+needs_build=true
+if [ -n "${GITHUB_REPOSITORY:-}" ] &&
+    gh release view "$release_tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+    needs_build=false
+fi
+{
+    echo "release_tag=$release_tag"
+    echo "version=$app+tray.$revision"
+    echo "needs_build=$needs_build"
+    echo "qt_version=$qt"
+    echo "conan_version=$conan"
+} >> "$out"
+echo "$release_tag: needs_build=$needs_build (Qt $qt, Conan $conan)"

@@ -1,0 +1,513 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rm-sage <10146713+rm-sage@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 06:28:32 -0500
+Subject: [PATCH] feat: close to tray on Windows
+
+Adds a "Close button behavior" setting and points the updater at this fork.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/CMakeLists.txt                        |   2 +
+ src/common/CloseButtonBehavior.hpp        |  34 ++++
+ src/common/TrayFork.hpp                   |  20 ++
+ src/main.cpp                              |   6 +
+ src/singletons/Settings.hpp               |   5 +
+ src/singletons/Updates.cpp                |  10 +-
+ src/widgets/CloseToTray.cpp               | 231 ++++++++++++++++++++++
+ src/widgets/CloseToTray.hpp               |  26 +++
+ src/widgets/Window.cpp                    |   9 +-
+ src/widgets/settingspages/GeneralPage.cpp |   6 +
+ 10 files changed, 343 insertions(+), 6 deletions(-)
+ create mode 100644 src/common/CloseButtonBehavior.hpp
+ create mode 100644 src/common/TrayFork.hpp
+ create mode 100644 src/widgets/CloseToTray.cpp
+ create mode 100644 src/widgets/CloseToTray.hpp
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index c6f56c427f51ecbf9995eb7f8ca00d49bf4e77d7..24cfe48b57794ee28bd2ae39a65752f0ba9316a7 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -725,6 +725,8 @@ set(SOURCE_FILES
+         widgets/TooltipEntryWidget.hpp
+         widgets/TooltipWidget.cpp
+         widgets/TooltipWidget.hpp
++        widgets/CloseToTray.cpp
++        widgets/CloseToTray.hpp
+         widgets/Window.cpp
+         widgets/Window.hpp
+ 
+diff --git a/src/common/CloseButtonBehavior.hpp b/src/common/CloseButtonBehavior.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..72f60d057ec71b99b14180819f9d4622ab28798b
+--- /dev/null
++++ b/src/common/CloseButtonBehavior.hpp
+@@ -0,0 +1,34 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include <cstdint>
++#include <optional>
++#include <string_view>
++
++namespace chatterino {
++
++/// What happens when the main window is closed (Windows only)
++enum class CloseButtonBehavior : std::uint8_t {
++    Quit,
++    MinimizeToTray,
++};
++
++constexpr std::optional<std::string_view> qmagicenumDisplayName(
++    CloseButtonBehavior value) noexcept
++{
++    switch (value)
++    {
++        case CloseButtonBehavior::Quit:
++            return "Quit (default)";
++
++        case CloseButtonBehavior::MinimizeToTray:
++            return "Minimize to tray";
++    }
++
++    return {};
++}
++
++}  // namespace chatterino
+diff --git a/src/common/TrayFork.hpp b/src/common/TrayFork.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7eae6d3c8edb7766459f068856ce56801b1f196a
+--- /dev/null
++++ b/src/common/TrayFork.hpp
+@@ -0,0 +1,20 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++/// Bump this when the patch changes without a new upstream release, so that
++/// existing installations are offered the rebuilt version.
++/// The release workflow reads this value.
++#define CHATTERINO_TRAY_REVISION "1"
++
++/// Version shown in, and compared by, the updater (e.g. 2.5.6+tray.1).
++#define CHATTERINO_TRAY_VERSION \
++    (CHATTERINO_VERSION + QStringLiteral("+tray." CHATTERINO_TRAY_REVISION))
++
++/// Updates come from this fork. The official feed would replace this build with
++/// one that doesn't have the tray feature.
++#define CHATTERINO_TRAY_UPDATE_URL                         \
++    "https://github.com/rm-sage/chatterino7-tray/releases" \
++    "/latest/download/version.json"
+diff --git a/src/main.cpp b/src/main.cpp
+index 4cf99e0038fc23df4db7d20abcc47c8cab6f7881..4bd776b1d54d5989a58ebf6da27f684d5a7703ee 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -19,6 +19,7 @@
+ #include "singletons/Updates.hpp"
+ #include "util/AttachToConsole.hpp"
+ #include "util/IpcQueue.hpp"
++#include "widgets/CloseToTray.hpp"
+ 
+ #ifdef Q_OS_MACOS
+ #    include "util/MacOsHelpers.h"
+@@ -123,6 +124,11 @@ int main(int argc, char **argv)
+     }
+     else
+     {
++        if (showInstanceHiddenInTray(*paths))
++        {
++            return 0;
++        }
++
+         if (args.verbose)
+         {
+             attachToConsole();
+diff --git a/src/singletons/Settings.hpp b/src/singletons/Settings.hpp
+index ee2fbd5eb56319ee346f43229ad9eb1c01141a59..02da2e7cf90e43150d1e111fc711c68af7874ed3 100644
+--- a/src/singletons/Settings.hpp
++++ b/src/singletons/Settings.hpp
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include "common/ChatterinoSetting.hpp"
++#include "common/CloseButtonBehavior.hpp"
+ #include "common/enums/MessageOverflow.hpp"
+ #include "common/enums/UsernameDisplayMode.hpp"
+ #include "common/LastMessageLineStyle.hpp"
+@@ -468,6 +469,10 @@ public:
+     EnumSetting<Qt::KeyboardModifier> pauseChatModifier = {
+         "/behaviour/pauseChatModifier", Qt::KeyboardModifier::NoModifier};
+     BoolSetting autorun = {"/behaviour/autorun", false};
++    EnumStringSetting<CloseButtonBehavior> closeButtonBehavior = {
++        "/behaviour/closeButtonBehavior",
++        CloseButtonBehavior::Quit,
++    };
+     BoolSetting mentionUsersWithComma = {"/behaviour/mentionUsersWithComma",
+                                          true};
+ 
+diff --git a/src/singletons/Updates.cpp b/src/singletons/Updates.cpp
+index 3d4f8d18af8c924319713ec99b01b75c5531ec87..2c03c926744d0466d5b2975c8ff7c42b4d7ba42e 100644
+--- a/src/singletons/Updates.cpp
++++ b/src/singletons/Updates.cpp
+@@ -9,6 +9,7 @@
+ #include "common/network/NetworkRequest.hpp"
+ #include "common/network/NetworkResult.hpp"
+ #include "common/QLogging.hpp"
++#include "common/TrayFork.hpp"
+ #include "common/Version.hpp"
+ #include "singletons/Paths.hpp"
+ #include "singletons/Settings.hpp"
+@@ -29,7 +30,7 @@ namespace {
+ using namespace chatterino;
+ using namespace literals;
+ 
+-QString currentBranch()
++[[maybe_unused]] QString currentBranch()
+ {
+     return getSettings()->betaUpdates ? "beta" : "stable";
+ }
+@@ -74,7 +75,7 @@ namespace chatterino {
+ Updates::Updates(const Modes &modes_, const Paths &paths_, Settings &settings)
+     : paths(paths_)
+     , modes(modes_)
+-    , currentVersion_(CHATTERINO_VERSION)
++    , currentVersion_(CHATTERINO_TRAY_VERSION)
+     , updateGuideLink_("https://chatterino.com")
+ {
+     qCDebug(chatterinoUpdate) << "init UpdateManager";
+@@ -443,9 +444,8 @@ void Updates::checkForUpdates()
+     auto apiVersion = std::make_shared<uint8_t>(3);
+     constexpr auto maxApiVersion =
+         3;  // don't try v4 yet (we don't know the API scheme yet)
+-    auto fmtUrl = [apiVersion]() -> QString {
+-        return u"https://7tv.io/v" % QString::number(*apiVersion) %
+-               "/chatterino/version/" % CHATTERINO_OS % "/" % currentBranch();
++    auto fmtUrl = []() -> QString {
++        return QStringLiteral(CHATTERINO_TRAY_UPDATE_URL);
+     };
+ 
+     auto onError = std::make_shared<std::function<void(NetworkResult)>>();
+diff --git a/src/widgets/CloseToTray.cpp b/src/widgets/CloseToTray.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a3107712f085014602b40f0ae9b45b0c82efe59
+--- /dev/null
++++ b/src/widgets/CloseToTray.cpp
+@@ -0,0 +1,231 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "widgets/CloseToTray.hpp"
++
++#ifdef Q_OS_WIN
++
++#    include "Application.hpp"
++#    include "common/Version.hpp"
++#    include "singletons/Paths.hpp"
++#    include "singletons/Settings.hpp"
++#    include "singletons/WindowManager.hpp"
++
++#    include <QAction>
++#    include <QApplication>
++#    include <QCryptographicHash>
++#    include <QDir>
++#    include <QEvent>
++#    include <QIcon>
++#    include <QMenu>
++#    include <QSystemTrayIcon>
++#    include <QWidget>
++#    include <QWinEventNotifier>
++#    include <Windows.h>
++
++#    include <memory>
++#    include <string>
++
++namespace {
++
++using namespace chatterino;
++
++/// Name of the event that exists while an instance is hidden in the tray.
++///
++/// It's unique per settings directory, because only instances that share their
++/// settings are in conflict.
++std::wstring showEventName(const Paths &paths)
++{
++    auto directory = QDir(paths.settingsDirectory).absolutePath().toLower();
++    auto hash = QCryptographicHash::hash(directory.toUtf8(),
++                                         QCryptographicHash::Sha256)
++                    .toHex();
++    return (QStringLiteral("Local\\ChatterinoShowFromTray-") +
++            QString::fromLatin1(hash))
++        .toStdWString();
++}
++
++struct HandleCloser {
++    void operator()(HANDLE handle) const
++    {
++        ::CloseHandle(handle);
++    }
++};
++using UniqueHandle = std::unique_ptr<void, HandleCloser>;
++
++/// Hides a window to the tray and restores it. Owned by that window.
++class CloseToTray : public QObject
++{
++public:
++    explicit CloseToTray(QWidget &window)
++        : QObject(&window)
++        , window_(window)
++        , icon_(QIcon(":/icon.ico"))
++    {
++        this->icon_.setToolTip(Version::instance().fullVersion());
++        this->icon_.setContextMenu(&this->menu_);
++
++        QObject::connect(this->menu_.addAction("Show"), &QAction::triggered,
++                         this, [this] {
++                             this->showWindow();
++                         });
++        this->menu_.addSeparator();
++        QObject::connect(this->menu_.addAction("Quit"), &QAction::triggered,
++                         this, [] {
++                             // Not quit(): that asks every window to close
++                             // first, which would be ignored by the main window.
++                             QApplication::exit();
++                         });
++        QObject::connect(&this->icon_, &QSystemTrayIcon::activated, this,
++                         [this](QSystemTrayIcon::ActivationReason reason) {
++                             if (reason == QSystemTrayIcon::Trigger)
++                             {
++                                 this->showWindow();
++                             }
++                         });
++
++        window.installEventFilter(this);
++    }
++
++    void hideWindow()
++    {
++        if (this->hidden_)
++        {
++            return;
++        }
++        this->hidden_ = true;
++
++        // Otherwise, closing the last popup would quit the application while
++        // the main window is hidden.
++        this->quitOnLastWindowClosed_ = QApplication::quitOnLastWindowClosed();
++        QApplication::setQuitOnLastWindowClosed(false);
++
++        this->listenForOtherInstances();
++        this->icon_.show();
++        this->window_.hide();
++    }
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        // This also covers the window being shown by something else
++        if (watched == &this->window_ && event->type() == QEvent::Show &&
++            this->hidden_)
++        {
++            this->hidden_ = false;
++            QApplication::setQuitOnLastWindowClosed(
++                this->quitOnLastWindowClosed_);
++            this->showNotifier_.reset();
++            this->showEvent_.reset();
++            this->icon_.hide();
++        }
++        return QObject::eventFilter(watched, event);
++    }
++
++private:
++    void showWindow()
++    {
++        // Keeps the window maximized if it was
++        this->window_.setWindowState(this->window_.windowState() &
++                                     ~Qt::WindowMinimized);
++        this->window_.show();
++        this->window_.raise();
++        this->window_.activateWindow();
++    }
++
++    void listenForOtherInstances()
++    {
++        this->showEvent_.reset(::CreateEventW(
++            nullptr, FALSE, FALSE, showEventName(getApp()->getPaths()).c_str()));
++        if (!this->showEvent_)
++        {
++            return;  // starting Chatterino again won't restore this instance
++        }
++
++        this->showNotifier_ =
++            std::make_unique<QWinEventNotifier>(this->showEvent_.get());
++        // Queued, because showing the window destroys the notifier
++        QObject::connect(
++            this->showNotifier_.get(), &QWinEventNotifier::activated, this,
++            [this] {
++                this->showWindow();
++            },
++            Qt::QueuedConnection);
++    }
++
++    QWidget &window_;
++    QMenu menu_;
++    QSystemTrayIcon icon_;
++
++    bool hidden_ = false;
++    bool quitOnLastWindowClosed_ = true;
++
++    // The notifier must be destroyed before the handle is closed
++    UniqueHandle showEvent_;
++    std::unique_ptr<QWinEventNotifier> showNotifier_;
++};
++
++}  // namespace
++
++namespace chatterino {
++
++bool tryCloseToTray(QWidget &mainWindow)
++{
++    if (getSettings()->closeButtonBehavior.getEnum() !=
++            CloseButtonBehavior::MinimizeToTray ||
++        !QSystemTrayIcon::isSystemTrayAvailable())
++    {
++        return false;
++    }
++
++    static CloseToTray *instance = nullptr;
++    if (instance == nullptr)
++    {
++        instance = new CloseToTray(mainWindow);
++    }
++
++    getApp()->getWindows()->save();
++    instance->hideWindow();
++    return true;
++}
++
++bool showInstanceHiddenInTray(const Paths &paths)
++{
++    // Arguments ask for something specific (e.g. certain channels)
++    if (QApplication::arguments().size() > 1)
++    {
++        return false;
++    }
++
++    UniqueHandle event(::OpenEventW(EVENT_MODIFY_STATE, FALSE,
++                                    showEventName(paths).c_str()));
++    if (!event)
++    {
++        return false;
++    }
++
++    // Only the process the user just started may bring a window to the front
++    ::AllowSetForegroundWindow(ASFW_ANY);
++    return ::SetEvent(event.get()) != 0;
++}
++
++}  // namespace chatterino
++
++#else
++
++namespace chatterino {
++
++bool tryCloseToTray(QWidget & /*mainWindow*/)
++{
++    return false;
++}
++
++bool showInstanceHiddenInTray(const Paths & /*paths*/)
++{
++    return false;
++}
++
++}  // namespace chatterino
++
++#endif
+diff --git a/src/widgets/CloseToTray.hpp b/src/widgets/CloseToTray.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..de1d60564d84aff53ec3cc5cb6ec1da8a279995a
+--- /dev/null
++++ b/src/widgets/CloseToTray.hpp
+@@ -0,0 +1,26 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++class QWidget;
++
++namespace chatterino {
++
++class Paths;
++
++/// Hides the main window to the system tray if the user enabled this.
++///
++/// Must only be called once it's known that the application isn't quitting.
++///
++/// @returns true if the window was hidden. The close event must be ignored.
++bool tryCloseToTray(QWidget &mainWindow);
++
++/// Shows the window of a running instance that's hidden in the tray and uses
++/// the same settings. Two instances would overwrite each other's settings.
++///
++/// @returns true if there was such an instance. This process should exit.
++bool showInstanceHiddenInTray(const Paths &paths);
++
++}  // namespace chatterino
+diff --git a/src/widgets/Window.cpp b/src/widgets/Window.cpp
+index e0edc152d4c60c82bdaee11114b927f917fd8318..3a18c7be47042810362ab0826850d38a40d16ac9 100644
+--- a/src/widgets/Window.cpp
++++ b/src/widgets/Window.cpp
+@@ -26,6 +26,7 @@
+ #include "widgets/buttons/LabelButton.hpp"
+ #include "widgets/buttons/PixmapButton.hpp"
+ #include "widgets/buttons/TitlebarButton.hpp"
++#include "widgets/CloseToTray.hpp"
+ #include "widgets/dialogs/SettingsDialog.hpp"
+ #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
+ #include "widgets/dialogs/UpdateDialog.hpp"
+@@ -164,7 +165,7 @@ bool Window::event(QEvent *event)
+     return BaseWindow::event(event);
+ }
+ 
+-void Window::closeEvent(QCloseEvent *)
++void Window::closeEvent(QCloseEvent *event)
+ {
+     if (isAppAboutToQuit())
+     {
+@@ -173,6 +174,12 @@ void Window::closeEvent(QCloseEvent *)
+         return;
+     }
+ 
++    if (this->type_ == WindowType::Main && tryCloseToTray(*this))
++    {
++        event->ignore();
++        return;
++    }
++
+     auto *app = getApp();
+ 
+     if (this->type_ == WindowType::Main)
+diff --git a/src/widgets/settingspages/GeneralPage.cpp b/src/widgets/settingspages/GeneralPage.cpp
+index d902e94ec59793f125e2bc7655d71dae1a7f8f2b..5342b92d1fb6e9ef8d7c8a811cb995bf515f2178 100644
+--- a/src/widgets/settingspages/GeneralPage.cpp
++++ b/src/widgets/settingspages/GeneralPage.cpp
+@@ -283,6 +283,12 @@ void GeneralPage::initLayout(GeneralPageView &layout)
+     SettingWidget::checkbox("Start with Windows", s.autorun)
+         ->setTooltip("Start Chatterino when your computer starts.")
+         ->addTo(layout);
++
++    SettingWidget::dropdown("Close button behavior", s.closeButtonBehavior)
++        ->setTooltip("What to do when the main window is closed. When it's "
++                     "minimized to the tray, click the tray icon to show it "
++                     "again or right-click the icon to quit.")
++        ->addTo(layout);
+ #endif
+     if (!BaseWindow::supportsCustomWindowFrame())
+     {
