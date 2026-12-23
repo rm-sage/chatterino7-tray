@@ -7,17 +7,18 @@ Adds a "Close button behavior" setting and points the updater at this fork.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/CMakeLists.txt                        |   2 +
- src/common/CloseButtonBehavior.hpp        |  34 +++
- src/common/TrayFork.hpp                   |  20 ++
- src/main.cpp                              |   6 +
- src/singletons/Settings.hpp               |   5 +
- src/singletons/Updates.cpp                |  17 +-
- src/widgets/CloseToTray.cpp               | 243 ++++++++++++++++++++++
- src/widgets/CloseToTray.hpp               |  26 +++
- src/widgets/Window.cpp                    |   9 +-
- src/widgets/settingspages/GeneralPage.cpp |   6 +
- 10 files changed, 360 insertions(+), 8 deletions(-)
+ src/CMakeLists.txt                          |   2 +
+ src/common/CloseButtonBehavior.hpp          |  34 +++
+ src/common/TrayFork.hpp                     |  20 ++
+ src/main.cpp                                |   6 +
+ src/singletons/Settings.hpp                 |   5 +
+ src/singletons/Updates.cpp                  |  17 +-
+ src/widgets/CloseToTray.cpp                 | 243 ++++++++++++++++++++
+ src/widgets/CloseToTray.hpp                 |  26 +++
+ src/widgets/Window.cpp                      |   9 +-
+ src/widgets/settingspages/GeneralPage.cpp   |   6 +
+ src/widgets/settingspages/SettingWidget.cpp |   2 +
+ 11 files changed, 362 insertions(+), 8 deletions(-)
  create mode 100644 src/common/CloseButtonBehavior.hpp
  create mode 100644 src/common/TrayFork.hpp
  create mode 100644 src/widgets/CloseToTray.cpp
@@ -545,3 +546,16 @@ index d902e94ec59793f125e2bc7655d71dae1a7f8f2b..5342b92d1fb6e9ef8d7c8a811cb995bf
  #endif
      if (!BaseWindow::supportsCustomWindowFrame())
      {
+diff --git a/src/widgets/settingspages/SettingWidget.cpp b/src/widgets/settingspages/SettingWidget.cpp
+index 5e5037b4fafbd9ccd4e9bf3f7ac5753c1cf96863..cc28baad61086d81a755c22379fcc3638c369537 100644
+--- a/src/widgets/settingspages/SettingWidget.cpp
++++ b/src/widgets/settingspages/SettingWidget.cpp
+@@ -243,6 +243,8 @@ SettingWidget *SettingWidget::dropdown(const QString &label,
+     return widget;
+ }
+ 
++template SettingWidget *SettingWidget::dropdown<CloseButtonBehavior>(
++    const QString &label, EnumStringSetting<CloseButtonBehavior> &setting);
+ template SettingWidget *SettingWidget::dropdown<SoundBackend>(
+     const QString &label, EnumStringSetting<SoundBackend> &setting);
+ template SettingWidget *SettingWidget::dropdown<EmoteTooltipScale>(
