@@ -97,8 +97,17 @@ jobs:
         with:
           arch: x64
 
-      - name: Cache conan packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Without sccache, the build uses the runner's ccache, which can't handle
+      # llvm-rc
+      - name: Setup sccache
+        uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+        with:
+          variant: sccache
+          key: sccache-${{ needs.prepare.outputs.qt_version }}
+
+      - name: Restore conan packages
+        id: conan-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: conan-${{ hashFiles('conanfile.py') }}
           path: ~/.conan2/
@@ -124,6 +133,14 @@ jobs:
               --output-folder=. \
               -o with_openssl3=True
           conan cache clean --source --build --download "*"
+
+      # Saved right away, so that it's kept if a later step fails
+      - name: Save conan packages
+        if: steps.conan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.conan-cache.outputs.cache-primary-key }}
+          path: ~/.conan2/
 
       - name: Build
         shell: pwsh
