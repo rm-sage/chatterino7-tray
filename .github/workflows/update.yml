@@ -174,12 +174,6 @@ jobs:
           Copy-Item bin/chatterino.exe Chatterino2/
           ..\.CI\deploy-crt.ps1 Chatterino2
 
-      # TEMPORARY
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: app
-          path: build/Chatterino2
-
       - name: Test close to tray
         timeout-minutes: 5
         run: python -u build/fork/scripts/test_tray.py build/Chatterino2
