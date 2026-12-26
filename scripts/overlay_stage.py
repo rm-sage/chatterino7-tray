@@ -26,13 +26,47 @@ ON = {"misc": {"userscript": {
     "enabled": True, "port": PORT, "key": KEY}}}
 # The names in the stand-in's messages
 NAME_COLOR = (0, 255, 0)
+# With "stays", nobody can change its place in the order after a click on it
 OTHER_WINDOW = """
 import ctypes, sys, tkinter
-ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+from ctypes import wintypes
+user32 = ctypes.WinDLL('user32')
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 window = tkinter.Tk()
 window.title('Another window')
 window.configure(background='#fc0')
 window.geometry(sys.argv[1])
+
+class WindowPos(ctypes.Structure):
+    _fields_ = [('hwnd', wintypes.HWND), ('after', wintypes.HWND),
+                ('x', ctypes.c_int), ('y', ctypes.c_int),
+                ('width', ctypes.c_int), ('height', ctypes.c_int),
+                ('flags', wintypes.UINT)]
+
+Procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                               wintypes.WPARAM, wintypes.LPARAM)
+user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, Procedure]
+user32.CallWindowProcW.restype = ctypes.c_ssize_t
+user32.CallWindowProcW.argtypes = [ctypes.c_ssize_t, wintypes.HWND,
+                                   wintypes.UINT, wintypes.WPARAM,
+                                   wintypes.LPARAM]
+
+@Procedure
+def procedure(hwnd, message, first, second):
+    if message == 0x46:  # WM_WINDOWPOSCHANGING
+        WindowPos.from_address(second).flags |= 4  # SWP_NOZORDER
+    return user32.CallWindowProcW(original, hwnd, message, first, second)
+
+def stay():
+    global original
+    original = user32.SetWindowLongPtrW(
+        int(window.wm_frame(), 16), -4, procedure)
+    window.title('Another window that stays')
+
+original = 0
+if 'stays' in sys.argv:
+    window.bind('<ButtonRelease-1>', lambda _: window.after(200, stay))
 window.mainloop()
 """
 
@@ -108,7 +142,12 @@ class Relay(stand_ins.Chatterino):
     """Passes the userscript's messages on to Chatterino, which refuses those of
     a page. The stand-ins for Violentmonkey are a part of the page."""
 
+    # Firefox doesn't always send a page's last message, but the stand-ins do
+    drops_goodbyes = False
+
     def answer(self, status, content, body):
+        if self.drops_goodbyes and not json.loads(body)["visible"]:
+            return status, content
         return post(body) if status == 200 else (status, content)
 
 
@@ -157,7 +196,9 @@ class Page(stand_ins.Twitch):
 
     def read(self, **changes):
         """What the page would report now"""
-        self.message.update(self.run(STATE), **changes)
+        state = self.run(STATE)
+        with self.lock:
+            self.message.update(state, **changes)
 
     def repeat(self):
         with self.lock:
@@ -361,18 +402,18 @@ def near(a, b, limit=2):
 
 
 @contextlib.contextmanager
-def other_window(area):
+def other_window(area, *arguments):
     """Another program's window at (left, top, right, bottom), in front"""
     left, top, right, bottom = area
     process = subprocess.Popen([
         sys.executable, "-c", OTHER_WINDOW,
-        f"{right - left}x{bottom - top}+{left}+{top}"])
+        f"{right - left}x{bottom - top}+{left}+{top}", *arguments])
     try:
         hwnd = wait_for("the other window opens", lambda: next(
             (hwnd for hwnd in desktop.visible_windows()
              if desktop.title(hwnd) == "Another window"), None))
         time.sleep(0.5)
-        desktop.user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x4013)
+        desktop.raise_window(hwnd)
         desktop.click(*desktop.center(desktop.rect(hwnd)))
         yield hwnd
     finally:

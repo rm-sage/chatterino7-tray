@@ -174,6 +174,28 @@ jobs:
           Copy-Item bin/chatterino.exe Chatterino2/
           ..\.CI\deploy-crt.ps1 Chatterino2
 
+      # Before the tests, so that nothing they do can get into it. It's only
+      # uploaded if they pass.
+      - name: Build installer
+        shell: pwsh
+        working-directory: build
+        run: |
+          $Env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
+          ..\.CI\build-installer.ps1
+          $installer = "Chatterino7TV.Installer.exe"
+          if (-not (Test-Path $installer)) { throw "No installer was built" }
+          $url = "https://github.com/$Env:GITHUB_REPOSITORY/releases/download/$Env:RELEASE_TAG/$installer"
+          New-Item -ItemType Directory release | Out-Null
+          Move-Item $installer release/
+          # Read by the application, see checkForUpdates in Updates.cpp
+          [ordered]@{
+              version = $Env:VERSION
+              v2_version = $Env:VERSION
+              updateexe = $url
+              portable_download = $url
+          } | ConvertTo-Json | Set-Content release/version.json
+          Get-Content release/version.json
+
       # TEMPORARY
       - name: Cold start
         continue-on-error: true
@@ -195,11 +217,21 @@ jobs:
         timeout-minutes: 5
         run: python -u build/fork/scripts/test_tray.py build/Chatterino2
 
+      - name: Install the packages for the overlay's test
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+              pip install --require-hashes --only-binary :all: \
+                  -r build/fork/scripts/requirements.txt && exit 0
+              sleep 10
+          done
+          exit 1
+
       - name: Test the overlay
         id: overlay
         timeout-minutes: 45
         run: |
-          pip install --require-hashes --only-binary :all: -r build/fork/scripts/requirements.txt
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           python -u build/fork/scripts/test_overlay.py build/Chatterino2
           $failed = $LASTEXITCODE
@@ -211,26 +243,6 @@ jobs:
         with:
           name: overlay-screenshots
           path: screenshots
-
-      - name: Build installer
-        shell: pwsh
-        working-directory: build
-        run: |
-          $Env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
-          ..\.CI\build-installer.ps1
-          $installer = "Chatterino7TV.Installer.exe"
-          if (-not (Test-Path $installer)) { throw "No installer was built" }
-          $url = "https://github.com/$Env:GITHUB_REPOSITORY/releases/download/$Env:RELEASE_TAG/$installer"
-          New-Item -ItemType Directory release | Out-Null
-          Move-Item $installer release/
-          # Read by the application, see checkForUpdates in Updates.cpp
-          [ordered]@{
-              version = $Env:VERSION
-              v2_version = $Env:VERSION
-              updateexe = $url
-              portable_download = $url
-          } | ConvertTo-Json | Set-Content release/version.json
-          Get-Content release/version.json
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -387,6 +399,16 @@ jobs:
           done
           echo "::error::Unit tests failed: $failed"
           exit 1
+
+      # TEMPORARY
+      - name: Without the drag timer
+        if: always()
+        continue-on-error: true
+        working-directory: build-test
+        env:
+          QT_QPA_PLATFORM: minimal
+          OVERLAY_RED: drag
+        run: bin/chatterino-test.exe --gtest_filter=BrowserMonitor*
 
   publish:
     needs: [prepare, build, unit-tests]

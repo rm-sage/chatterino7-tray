@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: rm-sage <10146713+rm-sage@users.noreply.github.com>
-Date: Sat, 26 Dec 2026 18:13:37 -0500
+Date: Sat, 26 Dec 2026 18:29:09 -0500
 Subject: [PATCH] TEMPORARY: rules that can be turned off
 
 ---
@@ -8,10 +8,10 @@ Subject: [PATCH] TEMPORARY: rules that can be turned off
  src/singletons/StreamOverlays.cpp       |   8 +
  src/singletons/StreamTracker.cpp        |  17 +-
  src/util/BrowserMonitor.cpp             |   6 +-
- src/util/Diag.hpp                       | 238 ++++++++++++++++++++++++
+ src/util/Diag.hpp                       | 239 ++++++++++++++++++++++++
  src/widgets/StreamOverlay.cpp           |   7 +
  src/widgets/helper/OverlayPlacement.cpp |  22 ++-
- 7 files changed, 293 insertions(+), 8 deletions(-)
+ 7 files changed, 294 insertions(+), 8 deletions(-)
  create mode 100644 src/util/Diag.hpp
 
 diff --git a/src/singletons/Settings.cpp b/src/singletons/Settings.cpp
@@ -157,15 +157,16 @@ index 94804886db27ba39ca04ef4525a03bc99af2778c..e4680f6e6280cc70a49112826d8e24b8
          // with that, which can take long in Firefox
 diff --git a/src/util/Diag.hpp b/src/util/Diag.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..e8d34baf3b632d22e72633b34f54be9d2ae385c1
+index 0000000000000000000000000000000000000000..0d6e1862625c35bc5f028f8f996cdd08734fe0a4
 --- /dev/null
 +++ b/src/util/Diag.hpp
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,239 @@
 +// TEMPORARY: writes down what the calling thread does while it's blocked
 +#pragma once
 +#include <Windows.h>
 +#include <DbgHelp.h>
 +#include <Psapi.h>
++#pragma comment(lib, "Dbghelp.lib")
 +#include <QTimer>
 +#include <QCoreApplication>
 +

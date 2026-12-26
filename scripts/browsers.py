@@ -26,6 +26,9 @@ def firefox(prefs={}, zoom=None):
     options = webdriver.FirefoxOptions()
     # Real dialogs are left to the test
     options.unhandled_prompt_behavior = "ignore"
+    # A new profile asks for a place in the taskbar, with a notification that
+    # covers a part of the screen
+    options.set_preference("browser.bypassAutoTriggerActions", True)
     for name, value in prefs.items():
         options.set_preference(name, value)
     driver = webdriver.Firefox(options, webdriver.FirefoxService(
@@ -33,14 +36,18 @@ def firefox(prefs={}, zoom=None):
         service_args=["--allow-system-access"]))
     if zoom:
         # The default zoom of the settings page
-        with driver.context("chrome"):
-            driver.execute_async_script("""
-                const [zoom, done] = arguments;
-                Cc["@mozilla.org/content-pref/service;1"]
-                    .getService(Ci.nsIContentPrefService2)
-                    .setGlobal("browser.content.full-zoom", zoom, null,
-                               {handleCompletion: () => done()});
-            """, zoom)
+        try:
+            with driver.context("chrome"):
+                driver.execute_async_script("""
+                    const [zoom, done] = arguments;
+                    Cc["@mozilla.org/content-pref/service;1"]
+                        .getService(Ci.nsIContentPrefService2)
+                        .setGlobal("browser.content.full-zoom", zoom, null,
+                                   {handleCompletion: () => done()});
+                """, zoom)
+        except BaseException:
+            driver.quit()
+            raise
     return driver
 
 

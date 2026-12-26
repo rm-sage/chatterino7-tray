@@ -20,19 +20,24 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 GWL_STYLE, GWL_EXSTYLE = -16, -20
-WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_TOPMOST = 0x80, 0x40000, 0x8
+WS_CAPTION, WS_THICKFRAME = 0xC00000, 0x40000
+WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = 0x80, 0x40000
 SW_MINIMIZE, SW_RESTORE = 6, 9
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 1, 2, 4, 0x10
+# For windows of other programs, which can take their time
+SWP_ASYNCWINDOWPOS = 0x4000
+GA_ROOT, GA_ROOTOWNER = 2, 3
 VK = {"ctrl": 0x11, "shift": 0x10, "win": 0x5B, "escape": 0x1B,
       "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "f11": 0x7A}
 
 EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 for name, result, arguments in [
         ("EnumWindows", wintypes.BOOL, [EnumProc, wintypes.LPARAM]),
+        ("EnumChildWindows", wintypes.BOOL,
+         [wintypes.HWND, EnumProc, wintypes.LPARAM]),
         ("GetWindowRect", wintypes.BOOL,
          [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]),
         ("IsWindowVisible", wintypes.BOOL, [wintypes.HWND]),
-        ("IsIconic", wintypes.BOOL, [wintypes.HWND]),
         ("GetWindow", wintypes.HWND, [wintypes.HWND, wintypes.UINT]),
         ("GetAncestor", wintypes.HWND, [wintypes.HWND, wintypes.UINT]),
         ("GetForegroundWindow", wintypes.HWND, []),
@@ -114,8 +119,33 @@ def visible_windows():
     return found
 
 
+def windows_between(upper, lower):
+    """The visible windows between the two, from the top. None if the order is
+    the other way around. Without those that belong to the lower one, such as
+    its menus."""
+    order = visible_windows()
+    first, last = order.index(upper), order.index(lower)
+    if first > last:
+        return None
+    return [hwnd for hwnd in order[first + 1:last]
+            if user32.GetAncestor(hwnd, GA_ROOTOWNER) != lower]
+
+
+def child(hwnd, name):
+    """A window inside of the window with this class, or None"""
+    found = []
+
+    def callback(hwnd, _):
+        if class_name(hwnd) == name:
+            found.append(hwnd)
+        return True
+
+    user32.EnumChildWindows(hwnd, EnumProc(callback), 0)
+    return found[0] if found else None
+
+
 def root(hwnd):
-    return user32.GetAncestor(hwnd, 2)
+    return user32.GetAncestor(hwnd, GA_ROOT)
 
 
 def window_at(x, y):
@@ -127,9 +157,15 @@ def center(area):
 
 
 def move(hwnd, x, y):
-    # Asynchronous, as the window belongs to another program
     user32.SetWindowPos(hwnd, None, x, y, 0, 0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | 0x4000)
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                        | SWP_ASYNCWINDOWPOS)
+
+
+def raise_window(hwnd):
+    """In front of the others, but not active"""
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE
+                        | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
 
 
 def click(x, y):

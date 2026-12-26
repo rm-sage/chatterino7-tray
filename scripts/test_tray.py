@@ -85,7 +85,8 @@ class App:
     def __init__(self, directory, close_behavior=None, settings={}):
         self.directory = directory
         folder = directory / "Settings"
-        shutil.rmtree(folder, ignore_errors=True)
+        for old in (folder, directory / "Crashes"):
+            shutil.rmtree(old, ignore_errors=True)
         folder.mkdir()
         if close_behavior:
             settings = {**settings,
@@ -103,11 +104,17 @@ class App:
             json.dumps({"windows": layout}))
         self.start()
 
-    def start(self):
+    def start(self, settle=2):
         self.process = self.launch()
-        self.main = wait_for("main window opens", lambda: self.find(620))
-        self.popup = wait_for("popup opens", lambda: self.find(420))
-        time.sleep(2)  # let startup settle
+        try:
+            self.main = wait_for("main window opens", lambda: self.find(620))
+            self.popup = wait_for("popup opens", lambda: self.find(420))
+            time.sleep(settle)
+        except BaseException:
+            # The caller has nothing that it could stop
+            self.process.kill()
+            self.process.wait()
+            raise
 
     def launch(self):
         return subprocess.Popen([self.directory / "chatterino.exe"],

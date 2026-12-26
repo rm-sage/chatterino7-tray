@@ -11,6 +11,7 @@ a stand-in for Twitch's chat, and nothing is sent to Twitch.
 """
 
 import argparse
+import contextlib
 import json
 import math
 import shutil
@@ -33,6 +34,11 @@ ATTEMPTS = 3
 FILTERS_KEYS = {"hotkeys": {"filters": {
     "category": "split", "keySequence": "Ctrl+Shift+Y",
     "action": "pickFilters", "arguments": []}}}
+
+
+def test_colours_are_found(stage):
+    """What the other tests measure with"""
+    browsers.check(getattr(browsers, stage.browser), stage.scale)
 
 
 def test_covers_the_chat(stage):
@@ -102,6 +108,7 @@ def test_new_channel_with_the_old_title(stage):
     for channel in ("bravo", "alpha", "charlie"):
         before = stage.channels()[0]
         with desktop.Watcher(lambda: tuple(stage.channels())) as watcher:
+            start = time.monotonic()
             page.navigate("/" + channel, title)
             time.sleep(0.6)
             title = f"{channel} - Twitch"
@@ -110,9 +117,12 @@ def test_new_channel_with_the_old_title(stage):
         seen = [value for _, value in watcher.log]
         away = watcher.spans(lambda value: value != (channel,)
                              and value != (before,))
-        print(f"  to {channel}: {seen}, not shown for "
-              f"{[round(span, 2) for span in away]} s")
         assert seen[-1] == (channel,)
+        followed = watcher.log[seen.index((channel,))][0] - start
+        print(f"  to {channel}: {seen}, shown after {followed:.2f} s, nothing "
+              f"for {[round(span, 2) for span in away]} s")
+        # Before the title changes
+        assert followed < 0.5
         assert (before,) not in seen[seen.index((channel,)):]
         assert sum(away) <= 0.5
 
@@ -152,9 +162,12 @@ def test_with_the_real_userscript(stage):
     stage.quit()
     time.sleep(3)
     start = time.monotonic()
-    stage.app.start()
+    stage.app.start(settle=0)
     stage.wait_shown("alpha", 5)
-    print(f"  back {time.monotonic() - start:.1f} s after the start")
+    back = time.monotonic() - start
+    print(f"  back {back:.1f} s after the start")
+    assert back <= 5
+    time.sleep(2)
     desktop.move(stage.app.main, 1290, 560)
     assert page.run("return window.isSamePage")
     stage.assert_covers(page, "after the restart")
@@ -174,12 +187,11 @@ def test_changes_while_loading(stage):
 def test_two_windows_side_by_side(stage):
     stage.start_app()
     stage.start_browser()
-    # In the lower right corner, Firefox asks for a place in the taskbar
-    stage.driver.set_window_rect(0, 0, 950, 820)
+    stage.driver.set_window_rect(0, 0, 950, 1000)
     first = stage.open("alpha")
     first.send()
     stage.driver.switch_to.new_window("window")
-    stage.driver.set_window_rect(960, 0, 950, 820)
+    stage.driver.set_window_rect(960, 0, 950, 1000)
     second = stage.open("bravo")
     assert first.hwnd != second.hwnd
     stage.assert_covers(second, "second")
@@ -192,21 +204,75 @@ def test_two_windows_side_by_side(stage):
     wait_for("only one chat is left", lambda: stage.channels() == ["bravo"], 2)
 
 
+def test_two_windows_over_each_other(stage):
+    """A click on the chat of the one behind"""
+    stage.start_app()
+    stage.start_browser()
+    stage.driver.set_window_rect(0, 0, 950, 800)
+    first = stage.open("alpha")
+    first.send()
+    chat = stage.wait_shown("alpha")
+    left, _, right, _ = desktop.rect(chat)
+    stage.driver.switch_to.new_window("window")
+    # Over the right half of the first one's chat
+    stage.driver.set_window_rect((left + right) // 2, 60, 950, 800)
+    second = stage.open("bravo")
+    second.send()
+    other_chat = stage.wait_shown("bravo")
+    names = {chat: "chat 1", first.hwnd: "browser 1",
+             other_chat: "chat 2", second.hwnd: "browser 2"}
+
+    def order():
+        return tuple(names[hwnd] for hwnd in desktop.visible_windows()
+                     if hwnd in names)
+
+    with first.repeating(), second.repeating():
+        time.sleep(1)
+        stage.shot("before")
+        assert order() == ("chat 2", "browser 2", "chat 1", "browser 1")
+        with desktop.Watcher(order) as watcher:
+            stage.click_input(chat)
+            clicked = time.monotonic()
+            time.sleep(3)
+        stage.shot("after")
+    for at, value in watcher.log:
+        print(f"  {at - clicked:+.3f} s: {', '.join(value)}")
+    assert watcher.log[-1][1] == ("chat 1", "browser 1", "chat 2", "browser 2")
+    assert watcher.log[-1][0] - clicked < 0.5, "the order changes all the time"
+    wrong = watcher.spans(lambda value: "chat 2" not in value or
+                          value.index("chat 2") > value.index("browser 2"))
+    assert max(wrong, default=0) < 0.1
+    assert desktop.windows_between(chat, first.hwnd) == []
+    assert desktop.windows_between(other_chat, second.hwnd) == []
+
+
 def test_page_goes_silent(stage):
     page, _ = stage.begin()
+    # On a computer that has just started, Chatterino is busy after its first
+    # chat, see the report about the runs
+    start = time.monotonic()
+    longest = quick = 0
+    while quick < 5:
+        assert time.monotonic() - start < 30, "the answers are always late"
+        sent = time.monotonic()
+        page.repeat()
+        took = time.monotonic() - sent
+        longest = max(longest, took)
+        quick = quick + 1 if took < 0.1 else 0
+        time.sleep(0.2)
+    print(f"  longest time until an answer: {longest:.2f} s")
+    if longest > 3:
+        print("::warning::Chatterino's first answers took up to "
+              f"{longest:.1f} s")
+
     sent = time.monotonic()
     page.repeat()
-    # Somewhere in between, Chatterino heard it. Usually, that takes 2 ms, but
-    # up to 2 s after its first chat on a computer that has just started.
-    answered = time.monotonic()
     while stage.overlays():
-        assert time.monotonic() - answered < 9, "it's still there"
+        assert time.monotonic() - sent < 9, "it's still there"
         time.sleep(0.01)
-    hidden = time.monotonic()
-    print(f"  hidden {hidden - sent:.2f} s after the message, "
-          f"{hidden - answered:.2f} s after the answer")
-    assert hidden - sent >= 6
-    assert hidden - answered <= 7.5
+    hidden = time.monotonic() - sent
+    print(f"  hidden {hidden:.2f} s after the message")
+    assert 6 <= hidden <= 7.5
 
 
 def test_other_tab_without_a_message(stage):
@@ -274,6 +340,29 @@ def test_click_brings_the_browser_along(stage):
             names = {overlay: "chat", page.hwnd: "browser", other: "other"}
             order = [names[hwnd] for hwnd in order]
             assert order == ["chat", "browser", "other"], order
+            assert desktop.windows_between(overlay, page.hwnd) == []
+
+
+def test_click_next_to_a_window_that_stays(stage):
+    """Such as one of a program that runs as administrator"""
+    page, overlay = stage.begin()
+    left, top, right, bottom = desktop.rect(overlay)
+    area = (left - 500, top + 50, left + 100, bottom - 100)
+    with page.repeating(), other_window(area, "stays") as other:
+        wait_for("the other window stays", lambda:
+                 desktop.title(other).endswith("stays"), 5)
+        stage.click_input(overlay)
+        time.sleep(0.5)
+        with desktop.Watcher(lambda: tuple(
+                hwnd for hwnd in desktop.visible_windows()
+                if hwnd in (overlay, page.hwnd, other))) as watcher:
+            time.sleep(3)
+        stage.shot("after-the-click")
+        names = {overlay: "chat", page.hwnd: "browser", other: "other"}
+        print("  order:", [names[hwnd] for hwnd in watcher.log[0][1]])
+        assert desktop.windows_between(overlay, page.hwnd) == []
+        assert len(watcher.log) == 1, "the order changes all the time"
+        assert stage.overlay("alpha") == overlay
 
 
 def touches(menu, overlay, player):
@@ -287,6 +376,9 @@ def test_emote_menu_side(stage):
     page, overlay = stage.begin()
     with page.repeating():
         menu = stage.open_menu(overlay)
+        assert desktop.ex_style(menu) & desktop.WS_EX_TOOLWINDOW
+        assert not desktop.style(menu) & (
+            desktop.WS_CAPTION | desktop.WS_THICKFRAME), "it isn't docked"
         for classes, player in (("", "left"), ("swapped", "right")):
             page.layout(classes)
             time.sleep(0.3)
@@ -393,7 +485,9 @@ def test_never_takes_the_focus(stage):
         time.sleep(1)
     assert True not in [value for _, value in watcher.log]
 
-    # What is typed goes to the browser, not to Chatterino's main window
+    # What is typed goes to the browser, not to Chatterino's main window, which
+    # had the focus before the chat
+    desktop.click(*desktop.center(desktop.rect(stage.app.main)))
     stage.click_input(overlay)
     desktop.type_text("hi")
     stage.driver.switch_to.new_window("tab")
@@ -429,11 +523,14 @@ def test_two_tabs_closed_quickly(stage):
     driver = stage.driver
     driver.get("data:text/html,<title>Something else</title>")
     first = driver.current_window_handle
-    for pause in (0, 0.2, 0.5):
+    # Also without the messages of closed and hidden pages
+    for pause, drops_goodbyes in ((0, False), (0.2, False), (0.5, False),
+                                  (0, True), (0.5, True)):
         pages = []
         for channel in ("alpha", "bravo"):
             driver.switch_to.new_window("tab")
             pages.append(stage.open(channel, has_script=True))
+            pages[-1].app.drops_goodbyes = drops_goodbyes
             stage.wait_shown(channel)
         with desktop.Watcher(lambda: (desktop.title(pages[0].hwnd),
                                       stage.channels())) as watcher:
@@ -445,7 +542,7 @@ def test_two_tabs_closed_quickly(stage):
             time.sleep(4)
         wrong = watcher.spans(lambda value: any(
             not value[0].startswith(channel) for channel in value[1]))
-        print(f"  pause {pause}: over another tab for "
+        print(f"  pause {pause}, {drops_goodbyes=}: over another tab for "
               f"{[round(span, 2) for span in wrong]} s")
         assert max(wrong, default=0) < 1
         assert watcher.log[-1][1][1] == []
@@ -493,16 +590,15 @@ def test_drag(stage):
     assert len(places) > 50, "the browser wasn't dragged"
     first = watcher.log[0][1]
     offset = [b - a for a, b in zip(*first)]
-    errors = sorted(max(abs(chat[i] - window[i] - offset[i]) for i in (0, 1))
-                    for _, (window, chat) in watcher.log)
+    most = max(abs(chat[i] - window[i] - offset[i]) for i in (0, 1)
+               for _, (window, chat) in watcher.log)
     wrong = watcher.spans(lambda value: not near(
         [b - a for a, b in zip(*value)], offset))
     longest = max(wrong, default=0)
-    print(f"  {len(places)} places; behind by {errors[len(errors) // 2]} px "
-          f"(median), {errors[-1]} px (most), for up to "
+    print(f"  {len(places)} places; behind by up to {most} px, for up to "
           f"{longest * 1000:.0f} ms; {len(wrong)} times, "
           f"{sum(wrong) * 1000:.0f} ms in all; CPU time {used:.2f} s")
-    assert errors[len(errors) // 2] <= 2
+    assert sum(wrong) <= 0.3
     assert stage.overlay("alpha") == overlay
     stage.assert_covers(page, "after dragging")
 
@@ -533,6 +629,7 @@ def test_maximize_and_snap(stage):
         away = watcher.spans(lambda value: not value[1])
         print(f"    wrong for {max(wrong, default=0):.2f} s, "
               f"hidden for {max(away, default=0):.2f} s")
+        assert max(wrong, default=0) < 0.15
         # Windows may offer other windows for the other half
         desktop.press("escape")
         stage.assert_covers(page, name)
@@ -614,9 +711,18 @@ def test_picture_in_picture(stage):
         assert stage.overlay("alpha") == overlay
         assert desktop.rect(overlay) == place
 
-    # A page that says it's in that window isn't found
+    # A page that says it's in that window isn't found, although it would fit
     left, top, right, bottom = desktop.rect(small)
+    child = desktop.child(small, "Chrome_RenderWidgetHostHWND")
+    inside = desktop.rect(child or small)
+    print("  the page's place:", inside, child and "(child)")
+    fitting = {"width": inside[2] - inside[0], "height": inside[3] - inside[1],
+               "dpr": page.message["page"]["dpr"]}
+    if stage.browser == "firefox":
+        fitting.update(screenX=inside[0], screenY=inside[1])
     message = {**page.message, "tab": uuid.uuid4().hex, "channel": "bravo",
+               "page": fitting,
+               "chat": {"x": 20, "y": 20, "width": 200, "height": 200},
                "window": {"x": left, "y": top, "width": right - left,
                           "height": bottom - top,
                           "title": desktop.title(small)}}
@@ -651,7 +757,13 @@ def test_turning_it_off(stage):
     with socket.socket() as client:
         client.settimeout(3)
         assert client.connect_ex(("127.0.0.1", PORT)) != 0
-    assert stage.app.running()
+    desktop.click(*desktop.center(desktop.ui_element(settings, "Ok")))
+    wait_for("the settings close", lambda: not stage.window("Settings"), 5)
+    stage.quit()
+    stage.assert_no_crash()
+    saved = stage.directory / "Settings" / "settings.json"
+    settings = json.loads(saved.read_text("utf-8"))
+    assert settings["misc"]["userscript"]["enabled"] is False
 
 
 def test_quitting_with_open_windows(stage):
@@ -686,7 +798,8 @@ def test_off_by_default(stage):
 
 TESTS = [test for name, test in globals().items()
          if name.startswith("test_") and callable(test)]
-SCALED_TESTS = [test_covers_the_chat, test_emote_menu_side]
+SCALED_TESTS = [test_colours_are_found, test_covers_the_chat,
+                test_emote_menu_side]
 # Needs no browser
 WITHOUT_BROWSER = [test_off_by_default]
 
@@ -713,7 +826,8 @@ def run(test, browser, directory, scale):
                     print("  window:", hwnd, desktop.process(hwnd),
                           desktop.class_name(hwnd), desktop.rect(hwnd),
                           repr(desktop.title(hwnd)))
-            stage.shot(f"failed-{attempt}")
+            with contextlib.suppress(Exception):
+                stage.shot(f"failed-{attempt}")
         finally:
             stage.close()
     print(f"::error::{name} failed")
@@ -732,10 +846,15 @@ def main():
 
     tests = TESTS if options.scale == 100 else SCALED_TESTS
     if options.scale != 100:
-        desktop.set_scale(options.scale)
-        for browser in ("firefox", "edge"):
-            if options.browser in (None, browser):
-                browsers.check(getattr(browsers, browser), options.scale / 100)
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                desktop.set_scale(options.scale)
+                break
+            except AssertionError:
+                if attempt == ATTEMPTS:
+                    raise
+                print("::warning::The scaling couldn't be set, trying again")
+                time.sleep(2)
     results = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         directory = Path(temp) / "app"

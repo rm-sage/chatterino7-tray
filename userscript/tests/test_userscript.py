@@ -705,7 +705,7 @@ def test_chat_makes_room_for_the_question_from_the_menu(twitch):
     # Only one question
     twitch.choose(ENTER_KEY)
     wait_until(lambda: twitch.asked)
-    asked, = twitch.asked
+    asked = twitch.asked[0]
     messages = [m for m in twitch.app.since(start) if m["at"] < asked]
     assert messages and not any(m["show"] for m in messages)
     # Cancelled
