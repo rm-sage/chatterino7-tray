@@ -1,0 +1,84 @@
+name: Userscript
+
+on:
+  push:
+    branches: [tray, twitch-userscript]
+    paths: ["userscript/**", "scripts/browsers.py", ".github/workflows/userscript.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: userscript-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, edge]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          pip install selenium==4.55.0 mss==10.2.0 pytest==9.2.0
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Check the browser helpers
+        run: python -u scripts/browsers.py ${{ matrix.browser }}
+      - name: Test
+        if: success() || failure()
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: python -u -m pytest -v --tb=short --durations=5 userscript/tests
+
+  # Twitch can change at any time, so this only shows whether it did
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: firefox
+            file: Violentmonkey-webext-v2.50.0.zip
+            sha256: ef9c61a6ef9c975d4823c26b493d2017464f240bba39c476da1cd7795382d8b1
+          - browser: edge
+            file: Violentmonkey-mv3-v2.50.0.zip
+            sha256: 72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf77258b36c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          pip install selenium==4.55.0 mss==10.2.0 pytest==9.2.0
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Download Violentmonkey
+        shell: bash
+        env:
+          FILE: ${{ matrix.file }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          curl -fsSLO "https://github.com/violentmonkey/violentmonkey/releases/download/v2.50.0/$FILE"
+          sha256sum -c <<< "$SHA256 *$FILE"
+          python -m zipfile -e "$FILE" violentmonkey
+          ls violentmonkey
+      - name: Look at Twitch
+        run: python -u userscript/tests/live.py ${{ matrix.browser }} violentmonkey
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: live-${{ matrix.browser }}
+          path: screenshots

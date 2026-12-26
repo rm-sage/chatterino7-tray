@@ -1,0 +1,922 @@
+"""The userscript in a real browser, on a page like Twitch's.
+
+Usage: BROWSER=firefox python -m pytest userscript/tests   (or BROWSER=edge)
+
+Violentmonkey is replaced by stand-ins for its functions, and Chatterino by a
+server that records the messages. live.py uses the real Violentmonkey.
+"""
+
+import http.server
+import json
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+import pytest
+
+HERE = Path(__file__).parent
+SCRIPT = HERE.parent / "chatterino-twitch.user.js"
+sys.path.insert(0, str(HERE.parents[1] / "scripts"))
+
+KEY = "not-a-real-key_not-a-real-key_not-a-real-ke"
+OTHER_KEY = KEY[::-1]
+SHOW_TWITCH = "Show Twitch's chat in this tab"
+SHOW_CHATTERINO = "Show Chatterino in this tab"
+ENTER_KEY = "Enter key"
+NOTHING = {"x": 0, "y": 0, "width": 0, "height": 0}
+
+# As in the design
+RESERVED = """_deck activate annual-recap bits bits-checkout claim directory
+    dj-program dj-signup downloads drops email-unsubscribe embed event friends
+    gl inventory jobs messages moderator p partner payments popout prime privacy
+    products redeem search settings store stream subs subscriptions turbo
+    unsubscribe videos wallet""".split()
+
+
+def refusal(message):
+    """Why Chatterino refuses the message, with the rules of StreamState.cpp"""
+    def number(value, low, high):
+        return type(value) in (int, float) and low <= value <= high
+
+    def size(value):
+        return (number(value.get("width"), 0, 1e6)
+                and number(value.get("height"), 0, 1e6))
+
+    def point(x, y):
+        return number(x, -1e6, 1e6) and number(y, -1e6, 1e6)
+
+    def rect(value):
+        return point(value.get("x"), value.get("y")) and size(value)
+
+    channel, page = message.get("channel"), message.get("page") or {}
+    window, browser = message.get("window") or {}, message.get("browser")
+    has_position = "screenX" in page or "screenY" in page
+    rules = {
+        "tab": isinstance(message.get("tab"), str)
+        and 1 <= len(message["tab"]) <= 64,
+        "seq": type(message.get("seq")) is int and message["seq"] >= 0,
+        "channel": "channel" in message and (channel is None or (
+            isinstance(channel, str)
+            and re.fullmatch("[A-Za-z0-9_]{1,25}", channel) is not None)),
+        "flags": all(isinstance(message.get(name), bool)
+                     for name in ("visible", "focused", "show")),
+        "show without a channel": not (message.get("show") and not channel),
+        "chat": rect(message.get("chat") or {}),
+        "player": message.get("player") in ("left", "right", "above", "below"),
+        "page": size(page) and number(page.get("dpr"), 0.1, 50),
+        "position": point(page.get("screenX"), page.get("screenY"))
+        if browser == "firefox" or has_position else True,
+        "window": rect(window) and isinstance(window.get("title"), str),
+        "browser": browser in ("firefox", "chromium"),
+    }
+    return ", ".join(name for name, kept in rules.items() if not kept)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # Browsers drop connections; everything else is worth seeing
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
+    def reply(self, status, content, content_type="application/json", **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(content)
+
+
+class Chatterino:
+    """Answers like UserscriptServer.cpp and records what arrives"""
+
+    def __init__(self):
+        self.key = KEY
+        self.protocol = 1
+        self.messages = []
+        self.problems = []
+        # (time, status, headers) of every request
+        self.requests = []
+        self.changed = threading.Condition()
+        # Cleared: requests are accepted, but not answered
+        self.answering = threading.Event()
+        self.answering.set()
+        self.open = self.most_open = 0
+        self.port = 0
+        self.start()
+
+    def start(self):
+        app = self
+
+        class AppHandler(Handler):
+            # Only for the stand-ins, which are a part of the page
+            cors = {"Access_Control_Allow_Origin": "*",
+                    "Access_Control_Allow_Headers": "*, X-Chatterino-Key, Content-Type",
+                    "Access_Control_Max_Age": "600"}
+
+            def do_OPTIONS(self):
+                self.reply(204, b"", **self.cors)
+
+            def do_POST(self):
+                at, body = time.time(), self.body()
+                with app.changed:
+                    app.open += 1
+                    app.most_open = max(app.most_open, app.open)
+                    status, content = app.receive(self, body, at)
+                    app.requests.append((at, status, dict(self.headers)))
+                    app.changed.notify_all()
+                app.answering.wait(30)
+                with app.changed:
+                    app.open -= 1
+                self.reply(status, json.dumps(content).encode(), **self.cors)
+
+        self.server = Server(("127.0.0.1", self.port), AppHandler)
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.answering.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def receive(self, request, body, at):
+        if request.path != "/v1/state":
+            self.problems.append(f"path {request.path}")
+            return 404, {}
+        if request.headers.get_all("Host") != [f"127.0.0.1:{self.port}"]:
+            self.problems.append("host")
+            return 403, {}
+        if request.headers.get_all("X-Chatterino-Key") != [self.key]:
+            return 401, {}
+        if len(body) > 8192 or "Transfer-Encoding" in request.headers:
+            self.problems.append("body")
+            return 413, {}
+        message = json.loads(body)
+        if message.get("protocol") != self.protocol:
+            return 409, {"protocol": self.protocol}
+        problem = refusal(message)
+        if problem:
+            self.problems.append(f"{problem}: {message}")
+            return 400, {}
+        self.messages.append({**message, "at": at})
+        return 200, {"attached": message["show"], "protocol": self.protocol}
+
+    @property
+    def connection(self):
+        """What "Copy key" copies"""
+        return f"{self.port}:{self.key}"
+
+    def since(self, start):
+        with self.changed:
+            return [m for m in self.messages if m["at"] >= start]
+
+    def wait(self, fits, since=0, timeout=5):
+        """The first message since that time that fits"""
+        found = []
+
+        def look():
+            found[:] = [m for m in self.messages
+                        if m["at"] >= since and fits(m)][:1]
+            return found
+
+        with self.changed:
+            if not self.changed.wait_for(look, timeout):
+                last = "\n".join(map(str, self.messages[-4:])) or "none"
+                raise AssertionError(f"no such message. The last ones:\n{last}")
+        return found[0]
+
+
+STAND_INS = r"""
+(() => {
+  // Synchronous, so that nothing has to be stored in the page
+  function ask(method, path, content) {
+    const request = new XMLHttpRequest();
+    request.open(method, `/__test/${path}`, false);
+    request.send(JSON.stringify(content));
+    return JSON.parse(request.responseText);
+  }
+  const {script, injectInto, values} = ask('GET', 'setup');
+  const testing = window.testing = {
+    menu: {}, dialogs: [], errors: [], sentInPage: [], aborted: 0,
+    before: document.documentElement.outerHTML,
+  };
+  addEventListener('error', (e) => testing.errors.push(e.message));
+  addEventListener('unhandledrejection', (e) => testing.errors.push(String(e.reason)));
+
+  // What the page could see of the script
+  for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir']) {
+    console[name] = (...parts) => testing.sentInPage.push(parts.map(String).join(' '));
+  }
+  window.postMessage = (message) => testing.sentInPage.push(JSON.stringify(message));
+  const dispatch = EventTarget.prototype.dispatchEvent;
+  EventTarget.prototype.dispatchEvent = function (event) {
+    testing.sentInPage.push(`${event.type} ${JSON.stringify(event.detail)}`);
+    return dispatch.call(this, event);
+  };
+
+  window.prompt = (text) => {
+    testing.dialogs.push(['prompt', text]);
+    return ask('GET', 'answer');
+  };
+  window.alert = (text) => { testing.dialogs.push(['alert', text]); };
+
+  const api = {
+    GM_info: {injectInto, scriptHandler: 'Violentmonkey'},
+    GM_getValue: (name, fallback) => (name in values ? values[name] : fallback),
+    GM_setValue(name, value) {
+      values[name] = value;
+      ask('POST', 'values', {name, value});
+    },
+    // The same id replaces an entry, without an id the text is the id
+    GM_registerMenuCommand(text, click, options) {
+      testing.menu[options?.id ?? text] = {text, click};
+    },
+    GM_xmlhttpRequest(request) {
+      const abort = new AbortController();
+      fetch(request.url, {
+        method: request.method, headers: request.headers, body: request.data,
+        credentials: 'omit', signal: abort.signal, keepalive: true,
+      }).then(async (response) => ({
+        status: response.status, responseText: await response.text(),
+      })).then((response) => request.onload?.(response), () => {
+        if (abort.signal.aborted) {
+          request.onabort?.({});
+        } else {
+          request.onerror?.({});
+        }
+      });
+      return {abort() { testing.aborted += 1; abort.abort(); }};
+    },
+  };
+  new Function(...Object.keys(api), script)(...Object.values(api));
+})();
+"""
+
+
+class Twitch:
+    """A tab with page.html, and what the stand-ins do in it"""
+
+    def __init__(self, driver):
+        self.driver = driver
+        self.app = Chatterino()
+        self.inject_into = "content"
+        # What GM_setValue stored
+        self.values = {"key": self.app.connection}
+        # What is typed into the next prompts. None cancels.
+        self.answers = []
+        self.server = Server(("127.0.0.1", 0), self.handler())
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def handler(self):
+        twitch = self
+
+        class PageHandler(Handler):
+            def do_GET(self):
+                if self.path == "/__test/setup":
+                    return self.reply(200, json.dumps({
+                        "script": SCRIPT.read_text("utf-8")
+                        if SCRIPT.exists() else "",
+                        "injectInto": twitch.inject_into,
+                        "values": twitch.values,
+                    }).encode())
+                if self.path == "/__test/answer":
+                    answer = twitch.answers.pop(0) if twitch.answers else None
+                    return self.reply(200, json.dumps(answer).encode())
+                if self.path == "/__test/stand-ins.js":
+                    return self.reply(200, STAND_INS.encode(), "text/javascript")
+                if self.path == "/__test/other-site":
+                    return self.reply(200, b"<title>Other</title>", "text/html")
+                if self.path == "/__test/frame":
+                    return self.reply(
+                        200, b"<iframe src='/forsen' width=1000 height=600>",
+                        "text/html")
+                page = (HERE / "page.html").read_text("utf-8")
+                page += '<script src="/__test/stand-ins.js"></script>'
+                self.reply(200, page.encode(), "text/html; charset=utf-8")
+
+            def do_POST(self):
+                value = json.loads(self.body())
+                twitch.values[value["name"]] = value["value"]
+                self.reply(200, b"null")
+
+        return PageHandler
+
+    def close(self):
+        self.app.stop()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def url(self, path):
+        return f"http://127.0.0.1:{self.server.server_port}{path}"
+
+    def open(self, path, title=None):
+        query = "?" + urlencode({"title": title}) if title is not None else ""
+        start = time.time()
+        self.driver.get(self.url(path + query))
+        return start
+
+    def run(self, script, *arguments):
+        return self.driver.execute_script(script, *arguments)
+
+    def change(self, script, *arguments):
+        """Runs a script and returns when it started"""
+        return self.run("const start = Date.now();" + script
+                        + ";return start / 1000", *arguments)
+
+    def navigate(self, path, title=None):
+        return self.change(
+            "navigate(arguments[0], arguments[1] ?? undefined)", path, title)
+
+    def toggle(self, name):
+        return self.change(
+            "document.querySelector(`[data-toggles=${arguments[0]}]`).click()",
+            name)
+
+    def layout(self, classes):
+        return self.change("layout.className = arguments[0]", classes)
+
+    def menu(self):
+        return sorted(self.run(
+            "return Object.values(testing.menu).map((entry) => entry.text)"))
+
+    def choose(self, text):
+        return self.change(
+            "Object.values(testing.menu)"
+            ".find((entry) => entry.text === arguments[0]).click()", text)
+
+    def dialogs(self):
+        return [tuple(d) for d in self.run("return testing.dialogs")]
+
+    def rect(self, selector):
+        return self.run(
+            "const {x, y, width, height} = document.querySelector(arguments[0])"
+            ".getBoundingClientRect(); return {x, y, width, height}", selector)
+
+    def shown(self, since=0, timeout=5):
+        return self.app.wait(lambda m: m["show"], since, timeout)
+
+    def not_shown(self, since=0, timeout=5):
+        return self.app.wait(lambda m: not m["show"], since, timeout)
+
+    def open_channel(self):
+        """Opens a channel and waits until only the regular messages are left"""
+        self.open("/forsen")
+        self.shown()
+        time.sleep(0.7)
+
+    def assert_stays_shown(self, start, seconds=0.8):
+        time.sleep(seconds)
+        assert all(m["show"] for m in self.app.since(start))
+
+
+def flat(message):
+    """The message without what always changes"""
+    return {k: v for k, v in message.items() if k not in ("seq", "at")}
+
+
+@pytest.fixture(scope="session")
+def browser():
+    import browsers
+    driver = getattr(browsers, os.environ["BROWSER"])()
+    driver.set_window_rect(60, 40, 1100, 800)
+    yield driver
+    driver.quit()
+
+
+@pytest.fixture
+def twitch(browser):
+    first = browser.current_window_handle
+    browser.switch_to.new_window("tab")
+    own = browser.current_window_handle
+    page = Twitch(browser)
+    yield page
+
+    browser.switch_to.window(own)
+    errors = page.run("return window.testing?.errors ?? []")
+    browser.close()
+    browser.switch_to.window(first)
+    page.close()
+
+    assert not errors
+    assert not page.app.problems
+    seen = set()
+    for message in page.app.messages:
+        assert (message["tab"], message["seq"]) not in seen, "seq repeated"
+        seen.add((message["tab"], message["seq"]))
+        if message["channel"] is None:
+            assert not message["show"] and message["chat"] == NOTHING
+        assert message["visible"] or not message["show"]
+        assert ("screenX" in message["page"]) == (
+            os.environ["BROWSER"] == "firefox")
+
+
+def test_header():
+    # These decide what Violentmonkey lets the script and the page do
+    header = SCRIPT.read_text("utf-8").split("// ==/UserScript==")[0]
+    entries = re.findall(r"^// @([\w-]+) *(.*)$", header, re.MULTILINE)
+    link = ("https://raw.githubusercontent.com/rm-sage/chatterino7-tray/"
+            "userscript-release/chatterino-twitch.user.js")
+    for entry in [("match", "https://www.twitch.tv/*"), ("noframes", ""),
+                  ("inject-into", "content"), ("sandbox", "DOM"),
+                  ("connect", "127.0.0.1"), ("version", "1.0.0"),
+                  ("downloadURL", link), ("updateURL", link)]:
+        assert [e for e in entries if e[0] == entry[0]] == [entry]
+    assert sorted(value for name, value in entries if name == "grant") == [
+        "GM_getValue", "GM_registerMenuCommand", "GM_setValue",
+        "GM_xmlhttpRequest"]
+    assert "unsafeWindow" not in SCRIPT.read_text("utf-8")
+
+
+def test_reports_the_channel(twitch):
+    twitch.open("/ForSen")
+    message = twitch.shown()
+    assert message["channel"] == "forsen"
+    assert message["visible"]
+    assert message["chat"] == twitch.rect("div.chat-shell")
+    assert message["window"] == twitch.run("""return {
+        x: screenX, y: screenY, width: outerWidth, height: outerHeight,
+        title: document.title}""")
+    assert message["window"]["title"] == "ForSen - Twitch"
+
+    is_firefox = os.environ["BROWSER"] == "firefox"
+    assert message["browser"] == ("firefox" if is_firefox else "chromium")
+    page = twitch.run("""return {
+        width: innerWidth, height: innerHeight, dpr: devicePixelRatio}""")
+    if is_firefox:
+        page["screenX"], page["screenY"] = twitch.run(
+            "return [mozInnerScreenX, mozInnerScreenY]")
+    assert message["page"] == page
+
+
+def test_repeats_every_two_seconds(twitch):
+    twitch.open_channel()
+    start = time.time()
+    time.sleep(6.5)
+    times = [m["at"] for m in twitch.app.since(start)]
+    assert len(times) == 3
+    assert all(1.9 < b - a < 2.6 for a, b in zip(times, times[1:]))
+
+
+def test_reserved_and_deep_paths(twitch):
+    for path in ("/", "/directory", "/search", "/forsen/videos", "/a-b"):
+        start = twitch.open(path)
+        # The old page can still say goodbye
+        message = twitch.app.wait(lambda m: m["visible"], start)
+        time.sleep(0.5)
+        for message in [m for m in twitch.app.since(start) if m["visible"]]:
+            assert message["channel"] is None, path
+            assert not message["show"]
+            assert message["chat"] == NOTHING
+
+    start = time.time()
+    for name in RESERVED:
+        twitch.navigate("/" + name)
+        time.sleep(0.25)
+    assert [m["channel"] for m in twitch.app.since(start)
+            if m["channel"]] == []
+    # The same way does work for a channel
+    assert twitch.shown(twitch.navigate("/wallets"))["channel"] == "wallets"
+
+
+def test_waits_for_the_title(twitch):
+    twitch.open("/forsen", title="Twitch")
+    first = twitch.app.wait(lambda m: m["channel"] == "forsen")
+    assert not first["show"]
+    time.sleep(1)
+    assert not any(m["show"] for m in twitch.app.messages)
+    start = twitch.change("document.title = 'forsen - Twitch'")
+    assert twitch.shown(start)["at"] - start < 0.3
+
+    # The title never comes
+    start = twitch.navigate("/xqc", title="Twitch")
+    message = twitch.app.wait(lambda m: m["channel"] == "xqc", start)
+    assert not message["show"]
+    assert 4.7 < twitch.shown(message["at"], 8)["at"] - start < 5.8
+
+
+def test_missing_parts(twitch):
+    twitch.open_channel()
+    parts = ["div.chat-shell", "div.channel-root__right-column", "section"]
+    rects = [twitch.rect(part) for part in parts]
+    assert len({json.dumps(r) for r in rects}) == 3
+
+    def lose(selector, change):
+        return twitch.change("document.querySelector(arguments[0])" + change,
+                             selector)
+
+    # The elements stay where they are, but can't be found any more
+    start = lose(parts[0], ".classList.remove('chat-shell')")
+    twitch.run("document.querySelector('section').parentElement.style.cssText ="
+               "'height: 100%; padding: 10px'")
+    assert twitch.app.wait(lambda m: m["chat"] == rects[1], start)["show"]
+    start = twitch.change("""
+        const outer = document.querySelector(arguments[0]);
+        outer.className = '';
+        outer.style.cssText = 'width: 340px; height: 100%; padding: 30px 0 0';
+        """, parts[1])
+    assert twitch.app.wait(lambda m: m["chat"] == rects[2], start)["show"]
+    start = lose(parts[2], ".removeAttribute('data-test-selector')")
+    assert twitch.not_shown(start)["channel"] is None
+
+
+def test_channel_change_without_reload(twitch):
+    twitch.open_channel()
+    for name in ("xqc", "forsen"):
+        start = twitch.navigate("/" + name)
+        message = twitch.app.wait(lambda m: m["channel"] == name, start)
+        assert message["at"] - start < 0.5
+        twitch.app.wait(lambda m: m["channel"] == name and m["show"]
+                        and m["chat"] == twitch.rect("div.chat-shell")
+                        and m["window"]["title"] == f"{name} - Twitch", start)
+    assert len({m["tab"] for m in twitch.app.messages}) == 1
+
+    # The new chat is watched too
+    start = twitch.change(
+        "document.querySelector('div.chat-shell').style.height = '50%'")
+    message = twitch.app.wait(
+        lambda m: m["chat"] == twitch.rect("div.chat-shell"), start)
+    assert message["at"] - start < 0.5
+
+
+def test_player_side(twitch):
+    twitch.open_channel()
+    assert twitch.app.messages[-1]["player"] == "left"
+    for classes, side in [("swapped", "right"), ("portrait", "above"),
+                          ("portrait swapped", "below"), ("", "left")]:
+        start = twitch.layout(classes)
+        message = twitch.app.wait(lambda m: m["player"] == side, start)
+        assert message["show"], side
+        assert message["at"] - start < 0.5
+
+    # Without a player, the side with more room
+    twitch.run("document.querySelector('.persistent-player').remove()")
+    for classes, side in [("swapped", "right"), ("", "left")]:
+        start = twitch.layout(classes)
+        assert twitch.app.wait(lambda m: m["player"] == side, start)["show"]
+
+
+def test_steps_aside_and_returns(twitch):
+    twitch.open_channel()
+    for name in ("dialog", "panel", "picker", "tab"):
+        start = twitch.toggle(name)
+        assert twitch.not_shown(start)["at"] - start < 0.4, name
+        time.sleep(0.5)
+        closed = twitch.toggle(name)
+        assert 0.2 < twitch.shown(closed)["at"] - closed < 1, name
+
+    # Opened again right away
+    twitch.toggle("dialog")
+    time.sleep(0.5)
+    start = twitch.toggle("dialog")
+    time.sleep(0.1)
+    twitch.toggle("dialog")
+    time.sleep(0.6)
+    assert not any(m["show"] for m in twitch.app.since(start))
+    twitch.shown(twitch.toggle("dialog"))
+
+    # Neither is in the way
+    for name in ("corner", "pin"):
+        twitch.assert_stays_shown(twitch.toggle(name))
+
+
+def test_tooltips_are_ignored(twitch):
+    twitch.open_channel()
+    twitch.assert_stays_shown(twitch.toggle("tooltips"))
+    # They don't hide what is below them
+    twitch.not_shown(twitch.toggle("dialog"))
+
+
+def test_closed_menus_are_ignored(twitch):
+    twitch.open_channel()
+    start = twitch.change("""
+        for (const id of ['panel', 'picker', 'tab']) {
+          const menu = document.getElementById(id);
+          menu.style.visibility = 'hidden';
+          menu.hidden = false;
+        }""")
+    twitch.assert_stays_shown(start)
+
+
+def test_fullscreen_and_collapsed(twitch):
+    twitch.open_channel()
+    for name in ("fullscreen-player", "fullscreen-page"):
+        start = time.time()
+        # A real click, because fullscreen needs one
+        twitch.driver.find_element("id", name).click()
+        assert twitch.not_shown(start)["at"] - start < 1.5, name
+        time.sleep(1)
+        assert twitch.run("return !!document.fullscreenElement")
+        assert not twitch.app.messages[-1]["show"], name
+        twitch.shown(twitch.change("document.exitFullscreen()"))
+        time.sleep(1)
+
+    for classes in ("", "swapped"):
+        twitch.layout(classes)
+        time.sleep(0.5)
+        assert twitch.not_shown(twitch.layout(classes + " collapsed"))
+        time.sleep(0.5)
+        assert not twitch.app.messages[-1]["show"]
+        assert twitch.shown(twitch.layout(classes))
+
+
+def test_repeats_after_a_move(twitch):
+    twitch.open_channel()
+    old = twitch.driver.get_window_rect()
+    start = time.time()
+    twitch.driver.set_window_position(old["x"] + 50, old["y"] + 30)
+    time.sleep(1.6)
+    messages = twitch.app.since(start)
+    twitch.driver.set_window_position(old["x"], old["y"])
+
+    position = twitch.app.messages[0]["window"]["x"]
+    assert messages[-1]["window"]["x"] == position + 50
+    same = [m for m in messages if flat(m) == flat(messages[-1])]
+    assert same[0]["at"] - start < 0.6
+    assert len(same) == 2
+    assert 0.5 < same[1]["at"] - same[0]["at"] < 0.9
+
+
+def test_hidden_tab_is_reported_at_once(twitch):
+    twitch.open_channel()
+    twitch.run("""
+        window.times = [];
+        document.addEventListener('visibilitychange',
+                                  () => times.push(Date.now() / 1000));""")
+    own = twitch.driver.current_window_handle
+
+    def switch_away():
+        start = time.time()
+        twitch.driver.switch_to.new_window("tab")
+        other = twitch.driver.current_window_handle
+        message = twitch.app.wait(lambda m: not m["visible"], start)
+        assert not message["show"]
+        return other, message
+
+    def switch_back(other):
+        before = time.time()
+        twitch.driver.close()
+        twitch.driver.switch_to.window(own)
+        return before
+
+    other, hidden = switch_away()
+    time.sleep(3)
+    start = switch_back(other)
+    # Nothing more from the hidden tab
+    assert [m for m in twitch.app.since(hidden["at"] + 0.001)
+            if m["at"] < start] == []
+    visible = twitch.shown(start)
+    times = twitch.run("return times")
+    assert hidden["at"] - times[0] < 0.3
+    assert visible["at"] - times[1] < 0.3
+
+    # It doesn't wait for the answer to another message
+    twitch.app.answering.clear()
+    twitch.app.wait(lambda m: m["channel"] == "xqc", twitch.navigate("/xqc"))
+    other, hidden = switch_away()
+    switch_back(other)
+    assert hidden["at"] - twitch.run("return times")[2] < 0.3
+
+
+def test_going_back(twitch):
+    twitch.open_channel()
+    twitch.navigate("/xqc")
+    twitch.app.wait(lambda m: m["channel"] == "xqc" and m["show"])
+    start = twitch.change("history.back()")
+    message = twitch.app.wait(lambda m: m["channel"] == "forsen", start)
+    assert message["at"] - start < 0.5
+
+    start = time.time()
+    twitch.driver.get(twitch.url("/__test/other-site"))
+    message = twitch.app.wait(lambda m: not m["visible"], start)
+    assert not message["show"]
+    time.sleep(0.5)
+    start = time.time()
+    twitch.driver.back()
+    assert twitch.shown(start)["channel"] == "forsen"
+
+
+def test_one_request_at_a_time_and_the_newest_wins(twitch):
+    twitch.open_channel()
+    twitch.app.most_open = 0
+    twitch.app.answering.clear()
+    start = twitch.navigate("/a1")
+    twitch.app.wait(lambda m: m["channel"] == "a1", start)
+    twitch.navigate("/b2")
+    time.sleep(0.4)
+    twitch.navigate("/c3")
+    time.sleep(0.4)
+    assert {m["channel"] for m in twitch.app.since(start)} == {"a1"}
+
+    released = time.time()
+    twitch.app.answering.set()
+    message = twitch.app.wait(lambda m: m["channel"] != "a1", start)
+    assert message["channel"] == "c3"
+    assert message["at"] - released < 0.3
+    assert twitch.app.most_open == 1
+
+
+def test_server_that_never_answers(twitch):
+    twitch.open_channel()
+    twitch.app.answering.clear()
+    start = twitch.navigate("/a1")
+    first = twitch.app.wait(lambda m: m["channel"] == "a1", start)
+    second = twitch.app.wait(lambda m: True, first["at"] + 0.001)
+    assert 2.9 < second["at"] - first["at"] < 3.7
+    assert twitch.run("return testing.aborted") == 1
+
+    twitch.app.answering.set()
+    start = twitch.navigate("/b2")
+    message = twitch.app.wait(lambda m: m["channel"] == "b2", start)
+    assert message["at"] - start < 0.5
+
+
+def test_server_starts_later(twitch):
+    twitch.app.stop()
+    twitch.open("/forsen")
+    time.sleep(4)
+    start = time.time()
+    twitch.app.start()
+    assert twitch.shown(start)["channel"] == "forsen"
+    assert twitch.dialogs() == []
+
+
+def test_not_in_frames_or_page_context(twitch):
+    twitch.values.clear()
+    twitch.answers = [twitch.app.connection] * 5
+    twitch.open("/__test/frame")
+    time.sleep(1.5)
+    twitch.driver.switch_to.frame(0)
+    assert twitch.run("return document.title") == "forsen - Twitch"
+    assert twitch.dialogs() == []
+    assert twitch.menu() == []
+    twitch.driver.switch_to.default_content()
+
+    twitch.inject_into = "page"
+    for key in ({}, {"key": twitch.app.connection}):
+        twitch.values = dict(key)
+        twitch.open("/forsen")
+        time.sleep(1.5)
+        # It says why, but only once
+        assert [kind for kind, _ in twitch.dialogs()] == ["alert"]
+        twitch.open("/forsen")
+        assert twitch.dialogs() == []
+    assert twitch.app.requests == []
+
+
+def test_key_with_spaces_and_quotes(twitch):
+    twitch.values.clear()
+    twitch.answers = [f' "{twitch.app.port}: {KEY[:20]}\r\n{KEY[20:]}"\n']
+    twitch.open("/directory")
+    time.sleep(1)
+    assert twitch.dialogs() == []
+    start = twitch.navigate("/forsen")
+    assert twitch.shown(start)["channel"] == "forsen"
+    assert [kind for kind, _ in twitch.dialogs()] == ["prompt"]
+
+
+def test_cancelled_and_broken_keys(twitch):
+    twitch.values.clear()
+    twitch.open("/forsen")
+    time.sleep(1)
+    assert [kind for kind, _ in twitch.dialogs()] == ["prompt"]
+    # Only the first channel asks
+    twitch.navigate("/xqc")
+    time.sleep(0.5)
+    assert len(twitch.dialogs()) == 1
+    twitch.open("/forsen")
+    time.sleep(1)
+    assert twitch.dialogs() == []
+    assert twitch.app.requests == []
+
+    # Until it's a key
+    twitch.answers = ["", "38917", KEY, twitch.app.connection]
+    twitch.shown(twitch.choose(ENTER_KEY))
+    assert [kind for kind, _ in twitch.dialogs()] == ["prompt"] * 4
+
+
+def test_wrong_key_asks_once(twitch):
+    twitch.app.key = OTHER_KEY
+    twitch.open("/forsen")
+    time.sleep(3)
+    (kind, text), = twitch.dialogs()
+    assert kind == "alert" and "key" in text
+    twitch.open("/forsen")
+    time.sleep(2.5)
+    assert twitch.dialogs() == []
+    assert [status for _, status, _ in twitch.app.requests] == [401]
+
+    # The same one again, then the right one
+    twitch.answers = [f"{twitch.app.port}:{KEY}"]
+    twitch.choose(ENTER_KEY)
+    time.sleep(1)
+    assert [kind for kind, _ in twitch.dialogs()] == ["prompt", "alert"]
+    twitch.answers = [twitch.app.connection]
+    twitch.shown(twitch.choose(ENTER_KEY))
+
+
+def test_other_protocol_names_the_older_side(twitch):
+    for protocol, older in ((2, "userscript"), (0, "Chatterino")):
+        twitch.app.protocol = protocol
+        twitch.open("/forsen")
+        time.sleep(3)
+        (kind, text), = twitch.dialogs()
+        assert kind == "alert"
+        assert re.search(rf"\b{older} is (too old|older)", text), text
+        twitch.open("/forsen")
+        time.sleep(0.7)
+        assert twitch.dialogs() == []
+
+    # After the update, it goes on by itself
+    twitch.app.protocol = 1
+    twitch.shown(time.time())
+
+
+def test_menu_switches_to_twitch_chat(twitch):
+    twitch.open_channel()
+    assert twitch.menu() == sorted([SHOW_TWITCH, ENTER_KEY])
+    start = twitch.choose(SHOW_TWITCH)
+    assert twitch.not_shown(start)["at"] - start < 0.3
+    assert twitch.menu() == sorted([SHOW_CHATTERINO, ENTER_KEY])
+    # In the whole tab
+    twitch.navigate("/xqc")
+    time.sleep(0.7)
+    assert not any(m["show"] for m in twitch.app.since(start))
+
+    start = twitch.choose(SHOW_CHATTERINO)
+    assert twitch.shown(start)["at"] - start < 0.3
+    assert twitch.menu() == sorted([SHOW_TWITCH, ENTER_KEY])
+
+
+def test_nothing_of_the_page_is_changed(twitch):
+    twitch.open_channel()
+    for name in ("dialog", "picker"):
+        twitch.not_shown(twitch.toggle(name))
+        # Closed again by the attribute alone, as it was before
+        twitch.shown(twitch.toggle(name))
+    twitch.run("""
+        for (const cover of document.querySelectorAll('#dialog, .over')) {
+          cover.removeAttribute('style');
+        }""")
+    assert twitch.run("""
+        return document.documentElement.outerHTML""") == twitch.run(
+            "return testing.before")
+
+
+def test_key_never_reaches_the_page(twitch):
+    def seen_by_the_page():
+        return twitch.run("""
+            const texts = [
+              document.documentElement.outerHTML, document.cookie,
+              JSON.stringify({...localStorage}), JSON.stringify({...sessionStorage}),
+              JSON.stringify(history.state), location.href,
+              ...testing.sentInPage, ...testing.errors,
+              ...testing.dialogs.map(([, text]) => text),
+              ...performance.getEntries().map((entry) => entry.name),
+            ];
+            for (const name of Object.getOwnPropertyNames(window)) {
+              if (!['localStorage', 'sessionStorage'].includes(name)) {
+                const value = window[name];
+                if (typeof value === 'string') texts.push(value);
+              }
+            }
+            return texts.join('\\n')""")
+
+    def assert_unseen():
+        text = seen_by_the_page()
+        assert "Messages" in text
+        for key in (KEY, OTHER_KEY):
+            assert key not in text
+
+    # Entered and used
+    twitch.values.clear()
+    twitch.answers = [twitch.app.connection]
+    twitch.open("/forsen")
+    twitch.shown()
+    assert_unseen()
+    # Refused
+    twitch.app.key = OTHER_KEY
+    time.sleep(3)
+    assert len(twitch.dialogs()) == 2
+    assert_unseen()
+    # Not a key, then the right one, then nobody answers
+    twitch.answers = [f"key {KEY}", twitch.app.connection]
+    twitch.shown(twitch.choose(ENTER_KEY))
+    twitch.app.stop()
+    time.sleep(3)
+    assert_unseen()
+    twitch.app.start()
