@@ -194,14 +194,19 @@ def test_two_windows_side_by_side(stage):
 
 def test_page_goes_silent(stage):
     page, _ = stage.begin()
-    start = time.monotonic()
+    sent = time.monotonic()
     page.repeat()
+    # Somewhere in between, Chatterino heard it. Usually, that takes 2 ms, but
+    # up to 2 s after its first chat on a computer that has just started.
+    answered = time.monotonic()
     while stage.overlays():
-        assert time.monotonic() - start < 9, "it's still there"
+        assert time.monotonic() - answered < 9, "it's still there"
         time.sleep(0.01)
-    seconds = time.monotonic() - start
-    print(f"  hidden after {seconds:.2f} s")
-    assert 6 <= seconds <= 7.5
+    hidden = time.monotonic()
+    print(f"  hidden {hidden - sent:.2f} s after the message, "
+          f"{hidden - answered:.2f} s after the answer")
+    assert hidden - sent >= 6
+    assert hidden - answered <= 7.5
 
 
 def test_other_tab_without_a_message(stage):
