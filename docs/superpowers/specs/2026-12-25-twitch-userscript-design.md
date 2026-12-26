@@ -1,6 +1,6 @@
 # Chatterino in Twitch's chat column, driven by a userscript
 
-Status: waiting for approval
+Status: approved by the owner on 2026-12-25
 
 ## Why
 
