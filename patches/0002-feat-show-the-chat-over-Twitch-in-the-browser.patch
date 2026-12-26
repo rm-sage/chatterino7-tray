@@ -38,7 +38,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/splits/SplitInput.cpp         |   51 +-
  src/widgets/splits/SplitInput.hpp         |   17 +
  tests/CMakeLists.txt                      |    8 +
- tests/src/BrowserMonitor.cpp              |  173 ++
+ tests/src/BrowserMonitor.cpp              |  177 ++
  tests/src/BrowserWindows.cpp              |  478 ++++
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 +++++++++
@@ -47,7 +47,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 11277 insertions(+), 7 deletions(-)
+ 42 files changed, 11281 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -5079,10 +5079,10 @@ index f6617429beba3eb428d650949479343c03b3c8bc..062dac3ebe4c49aada507ccf9dd9ee45
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
 diff --git a/tests/src/BrowserMonitor.cpp b/tests/src/BrowserMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..fabdf06523aa8bbd5f723e6fea4e5d119e627e9e
+index 0000000000000000000000000000000000000000..1ed89db5f43f336e7015335a5a0ff711f85b1528
 --- /dev/null
 +++ b/tests/src/BrowserMonitor.cpp
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,177 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -5211,10 +5211,13 @@ index 0000000000000000000000000000000000000000..fabdf06523aa8bbd5f723e6fea4e5d11
 +
 +    // Also if a list had the new title before the event came
 +    SetWindowTextW(hwnd, L"Third title");
-+    EXPECT_EQ("Third title", find()->title);
-+    SetWindowTextW(hwnd, L"Another title");
++    const auto changed = find();
++    ASSERT_TRUE(changed.has_value());
++    EXPECT_EQ("Third title", changed->title);
++    // Before the call, since events can already come while it waits
 +    titles.clear();
-+    EXPECT_TRUE(pumpUntil([&] {
++    SetWindowTextW(hwnd, L"Another title");
++    ASSERT_TRUE(pumpUntil([&] {
 +        return !titles.empty();
 +    }));
 +    EXPECT_EQ("Another title", titles.back());
@@ -5229,15 +5232,16 @@ index 0000000000000000000000000000000000000000..fabdf06523aa8bbd5f723e6fea4e5d11
 +
 +    ShowWindow(hwnd, SW_MINIMIZE);
 +    EXPECT_TRUE(pumpUntil([&] {
-+        return !minimized.empty() && moved->minimized;
++        return !minimized.empty() && moved && moved->minimized;
 +    }));
 +    EXPECT_EQ(std::vector{id}, minimized);
-+    ASSERT_TRUE(find().has_value());
-+    EXPECT_TRUE(find()->minimized);
++    const auto hidden = find();
++    ASSERT_TRUE(hidden.has_value());
++    EXPECT_TRUE(hidden->minimized);
 +
 +    ShowWindow(hwnd, SW_RESTORE);
 +    EXPECT_TRUE(pumpUntil([&] {
-+        return !moved->minimized && moved->rect == place;
++        return moved && !moved->minimized && moved->rect == place;
 +    }));
 +
 +    EXPECT_TRUE(closed.empty());
