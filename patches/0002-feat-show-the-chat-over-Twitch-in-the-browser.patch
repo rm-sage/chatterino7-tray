@@ -1,0 +1,1360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rm-sage <10146713+rm-sage@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:27:27 -0500
+Subject: [PATCH] feat: show the chat over Twitch in the browser
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/CMakeLists.txt           |   4 +
+ src/util/BrowserWindows.cpp  | 204 ++++++++++++++++++
+ src/util/BrowserWindows.hpp  |  73 +++++++
+ src/util/StreamState.cpp     | 216 +++++++++++++++++++
+ src/util/StreamState.hpp     |  59 ++++++
+ tests/CMakeLists.txt         |   2 +
+ tests/src/BrowserWindows.cpp | 391 +++++++++++++++++++++++++++++++++++
+ tests/src/StreamState.cpp    | 323 +++++++++++++++++++++++++++++
+ 8 files changed, 1272 insertions(+)
+ create mode 100644 src/util/BrowserWindows.cpp
+ create mode 100644 src/util/BrowserWindows.hpp
+ create mode 100644 src/util/StreamState.cpp
+ create mode 100644 src/util/StreamState.hpp
+ create mode 100644 tests/src/BrowserWindows.cpp
+ create mode 100644 tests/src/StreamState.cpp
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..62c38a8ccc4761df000169060f22be20ce971223 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -612,6 +612,8 @@ set(SOURCE_FILES
+         util/BadgeRegistry.hpp
+         util/BoostJsonWrap.cpp
+         util/BoostJsonWrap.hpp
++        util/BrowserWindows.cpp
++        util/BrowserWindows.hpp
+         util/CancellationToken.hpp
+         util/ChannelHelpers.hpp
+         util/Clipboard.cpp
+@@ -667,6 +669,8 @@ set(SOURCE_FILES
+         util/SignalListener.hpp
+         util/StreamLink.cpp
+         util/StreamLink.hpp
++        util/StreamState.cpp
++        util/StreamState.hpp
+         util/TabHistory.cpp
+         util/TabHistory.hpp
+         util/ThreadGuard.hpp
+diff --git a/src/util/BrowserWindows.cpp b/src/util/BrowserWindows.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6db110d5fe39151786d9e3135ebc5ced49a2437c
+--- /dev/null
++++ b/src/util/BrowserWindows.cpp
+@@ -0,0 +1,204 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "util/BrowserWindows.hpp"
++
++#include <QtGlobal>
++
++#include <algorithm>
++#include <cmath>
++
++namespace chatterino {
++
++namespace {
++
++// In physical pixels, for positions that were rounded on the way
++constexpr int SLACK = 4;
++
++// Firefox's numbers are up to 1% off when the page is zoomed
++bool matches(double reported, double expected)
++{
++    return std::abs(reported - expected) <= 4 + 0.012 * std::abs(reported);
++}
++
++/// What the page's `screenX`, `screenY`, `outerWidth` and `outerHeight` would
++/// be in this window
++QRectF reportedRect(const BrowserWindow &window, double dpr)
++{
++    const auto isFirefox = window.browser == BrowserKind::Firefox;
++    const QRectF rect =
++        !isFirefox && window.maximized ? window.frame : window.rect;
++    const auto ratio = isFirefox ? dpr : window.scale;
++    return {
++        rect.x() / ratio,
++        rect.y() / ratio,
++        rect.width() / ratio,
++        rect.height() / ratio,
++    };
++}
++
++/// The top left corner of the page on the screen, in physical pixels
++std::optional<QPointF> pageOrigin(const StreamState &state,
++                                  const BrowserWindow &window)
++{
++    if (state.browser == BrowserKind::Firefox)
++    {
++        if (!state.pageScreen)
++        {
++            return std::nullopt;
++        }
++        return *state.pageScreen * state.dpr;
++    }
++
++    // A sidebar or split view has a page of its own
++    const auto size = state.page * state.dpr;
++    std::optional<QPointF> origin;
++    for (const auto &page : window.pages)
++    {
++        if (std::abs(page.width() - size.width()) > SLACK ||
++            std::abs(page.height() - size.height()) > SLACK)
++        {
++            continue;
++        }
++        if (origin)
++        {
++            return std::nullopt;
++        }
++        origin = page.topLeft();
++    }
++    return origin;
++}
++
++struct Candidates {
++    int count = 0;
++    WindowId last{};
++
++    void add(WindowId id)
++    {
++        this->count++;
++        this->last = id;
++    }
++};
++
++}  // namespace
++
++WindowMatch matchWindow(const StreamState &state,
++                        std::span<const BrowserWindow> windows)
++{
++    Candidates byPosition;
++    Candidates byPositionAndTitle;
++    Candidates bySizeAndTitle;
++
++    for (const auto &window : windows)
++    {
++        if (window.browser != state.browser || window.minimized)
++        {
++            continue;
++        }
++        const auto rect = reportedRect(window, state.dpr);
++        if (!matches(state.window.width(), rect.width()) ||
++            !matches(state.window.height(), rect.height()))
++        {
++            continue;
++        }
++
++        const auto hasTitle = titleBelongsTo(window.title, state.title);
++        if (hasTitle)
++        {
++            bySizeAndTitle.add(window.id);
++        }
++        if (matches(state.window.x(), rect.x()) &&
++            matches(state.window.y(), rect.y()))
++        {
++            byPosition.add(window.id);
++            if (hasTitle)
++            {
++                byPositionAndTitle.add(window.id);
++            }
++        }
++    }
++
++    if (byPosition.count == 1)
++    {
++        return {.kind = MatchKind::Position, .id = byPosition.last};
++    }
++
++    // On a second monitor with other scaling, the position can be off
++    const auto &byTitle =
++        byPosition.count > 1 ? byPositionAndTitle : bySizeAndTitle;
++    if (byTitle.count == 1)
++    {
++        return {.kind = MatchKind::Title, .id = byTitle.last};
++    }
++    if (byPosition.count > 1 || byTitle.count > 1)
++    {
++        return {.kind = MatchKind::Ambiguous};
++    }
++    return {};
++}
++
++bool titleBelongsTo(const QString &windowTitle, const QString &pageTitle)
++{
++    return !pageTitle.isEmpty() && windowTitle.startsWith(pageTitle);
++}
++
++std::optional<QRect> chatOnScreen(const StreamState &state,
++                                  const BrowserWindow &window)
++{
++    const auto origin = pageOrigin(state, window);
++    if (!origin)
++    {
++        return std::nullopt;
++    }
++
++    // Rounding the edges, not the size, keeps them where the page has them
++    const auto left = qRound(origin->x() + state.chat.left() * state.dpr);
++    const auto top = qRound(origin->y() + state.chat.top() * state.dpr);
++    const auto right = qRound(origin->x() + state.chat.right() * state.dpr);
++    const auto bottom = qRound(origin->y() + state.chat.bottom() * state.dpr);
++    const QRect chat(left, top, right - left, bottom - top);
++
++    const auto allowed = window.frame.adjusted(-SLACK, -SLACK, SLACK, SLACK);
++    if (chat.isEmpty() || !allowed.contains(chat))
++    {
++        return std::nullopt;
++    }
++    return chat;
++}
++
++QRect dockedMenu(const QRect &chat, PlayerSide side, int wanted,
++                 const QRect &browserFrame)
++{
++    // QRect's right() and bottom() are one less than the edge
++    const auto chatRight = chat.x() + chat.width();
++    const auto chatBottom = chat.y() + chat.height();
++    const auto limited = [wanted](int space) {
++        return std::max(0, std::min(wanted, space));
++    };
++
++    switch (side)
++    {
++        case PlayerSide::Left: {
++            const auto width = limited(chat.x() - browserFrame.x());
++            return {chat.x() - width, chat.y(), width, chat.height()};
++        }
++        case PlayerSide::Right: {
++            const auto width =
++                limited(browserFrame.x() + browserFrame.width() - chatRight);
++            return {chatRight, chat.y(), width, chat.height()};
++        }
++        case PlayerSide::Above: {
++            const auto height = limited(chat.y() - browserFrame.y());
++            return {chat.x(), chat.y() - height, chat.width(), height};
++        }
++        case PlayerSide::Below: {
++            const auto height =
++                limited(browserFrame.y() + browserFrame.height() - chatBottom);
++            return {chat.x(), chatBottom, chat.width(), height};
++        }
++    }
++    return {};
++}
++
++}  // namespace chatterino
+diff --git a/src/util/BrowserWindows.hpp b/src/util/BrowserWindows.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c13d3c6002f9998892490cfa2a024dfb6407914d
+--- /dev/null
++++ b/src/util/BrowserWindows.hpp
+@@ -0,0 +1,73 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include "util/StreamState.hpp"
++
++#include <QRect>
++#include <QString>
++
++#include <cstdint>
++#include <optional>
++#include <span>
++#include <vector>
++
++namespace chatterino {
++
++/// The window's handle
++using WindowId = quintptr;
++
++/// A top-level window of a browser, in physical pixels
++struct BrowserWindow {
++    WindowId id{};
++    BrowserKind browser{};
++    /// GetWindowRect, which includes invisible borders
++    QRect rect;
++    /// DWMWA_EXTENDED_FRAME_BOUNDS, what can be seen of the window
++    QRect frame;
++    /// GetDpiForWindow / 96
++    double scale = 1;
++    bool maximized{};
++    bool minimized{};
++    QString title;
++    /// The visible Chrome_RenderWidgetHostHWND children
++    std::vector<QRect> pages;
++};
++
++enum class MatchKind : uint8_t {
++    None,
++    /// The only window with the reported position and size
++    Position,
++    /// The title decided
++    Title,
++    /// Several windows fit equally well
++    Ambiguous,
++};
++
++struct WindowMatch {
++    MatchKind kind{};
++    /// 0 if there's no single match
++    WindowId id{};
++};
++
++/// Finds the window that the page is in
++WindowMatch matchWindow(const StreamState &state,
++                        std::span<const BrowserWindow> windows);
++
++/// Browsers put their own name after the page's title
++bool titleBelongsTo(const QString &windowTitle, const QString &pageTitle);
++
++/// Where the chat is on the screen, in physical pixels. Nothing if that isn't
++/// known or can't be right.
++std::optional<QRect> chatOnScreen(const StreamState &state,
++                                  const BrowserWindow &window);
++
++/// Where a menu goes that covers the player next to the chat. `wanted` is its
++/// width, or its height if the player is above or below. It gets smaller, down
++/// to nothing, if there's less space in the browser window.
++QRect dockedMenu(const QRect &chat, PlayerSide side, int wanted,
++                 const QRect &browserFrame);
++
++}  // namespace chatterino
+diff --git a/src/util/StreamState.cpp b/src/util/StreamState.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c8ec95b4265f5c82076c6f08f1823c189841af2
+--- /dev/null
++++ b/src/util/StreamState.cpp
+@@ -0,0 +1,216 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "util/StreamState.hpp"
++
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QJsonValue>
++
++#include <algorithm>
++
++using namespace Qt::Literals;
++
++namespace chatterino {
++
++namespace {
++
++constexpr qint64 PROTOCOL = 1;
++constexpr qsizetype MAX_TAB_LENGTH = 64;
++constexpr qsizetype MAX_CHANNEL_LENGTH = 25;
++// Far more than any screen has, even for a page that's zoomed out
++constexpr double MAX_COORDINATE = 1'000'000;
++// Zoom goes from 25% to 500%, and so does the screen's scaling
++constexpr double MIN_DPR = 0.1;
++constexpr double MAX_DPR = 50;
++
++std::optional<double> parseNumber(const QJsonValue &value, double min,
++                                  double max)
++{
++    if (!value.isDouble())
++    {
++        return std::nullopt;
++    }
++    const auto number = value.toDouble();
++    // This way around, NaN is refused too
++    if (!(number >= min && number <= max))
++    {
++        return std::nullopt;
++    }
++    return number;
++}
++
++std::optional<QPointF> parsePoint(const QJsonValue &x, const QJsonValue &y)
++{
++    const auto left = parseNumber(x, -MAX_COORDINATE, MAX_COORDINATE);
++    const auto top = parseNumber(y, -MAX_COORDINATE, MAX_COORDINATE);
++    if (!left || !top)
++    {
++        return std::nullopt;
++    }
++    return QPointF(*left, *top);
++}
++
++std::optional<QSizeF> parseSize(const QJsonObject &object)
++{
++    const auto width = parseNumber(object["width"_L1], 0, MAX_COORDINATE);
++    const auto height = parseNumber(object["height"_L1], 0, MAX_COORDINATE);
++    if (!width || !height)
++    {
++        return std::nullopt;
++    }
++    return QSizeF(*width, *height);
++}
++
++std::optional<QRectF> parseRect(const QJsonObject &object)
++{
++    const auto position = parsePoint(object["x"_L1], object["y"_L1]);
++    const auto size = parseSize(object);
++    if (!position || !size)
++    {
++        return std::nullopt;
++    }
++    return QRectF(*position, *size);
++}
++
++std::optional<QString> parseChannel(const QJsonValue &value)
++{
++    if (value.isNull())
++    {
++        return QString();
++    }
++    const auto name = value.toString();
++    // Checked before lower-casing, which turns some other characters into
++    // ASCII letters (the Kelvin sign into a k)
++    const auto allowed = std::ranges::all_of(name, [](QChar c) {
++        return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') ||
++               (c >= u'0' && c <= u'9') || c == u'_';
++    });
++    if (name.isEmpty() || name.size() > MAX_CHANNEL_LENGTH || !allowed)
++    {
++        return std::nullopt;
++    }
++    return name.toLower();
++}
++
++std::optional<PlayerSide> parsePlayer(const QJsonValue &value)
++{
++    const auto side = value.toString();
++    if (side == "left"_L1)
++    {
++        return PlayerSide::Left;
++    }
++    if (side == "right"_L1)
++    {
++        return PlayerSide::Right;
++    }
++    if (side == "above"_L1)
++    {
++        return PlayerSide::Above;
++    }
++    if (side == "below"_L1)
++    {
++        return PlayerSide::Below;
++    }
++    return std::nullopt;
++}
++
++std::optional<BrowserKind> parseBrowser(const QJsonValue &value)
++{
++    const auto browser = value.toString();
++    if (browser == "firefox"_L1)
++    {
++        return BrowserKind::Firefox;
++    }
++    if (browser == "chromium"_L1)
++    {
++        return BrowserKind::Chromium;
++    }
++    return std::nullopt;
++}
++
++// A missing or wrong object is read as an empty one, whose fields are refused
++std::optional<StreamState> parseFields(const QJsonObject &root)
++{
++    const auto pageObject = root["page"_L1].toObject();
++    const auto windowObject = root["window"_L1].toObject();
++
++    const auto tab = root["tab"_L1].toString();
++    const auto seq = root["seq"_L1].toInteger(-1);
++    const auto channel = parseChannel(root["channel"_L1]);
++    const auto visible = root["visible"_L1];
++    const auto focused = root["focused"_L1];
++    const auto show = root["show"_L1];
++    const auto chat = parseRect(root["chat"_L1].toObject());
++    const auto player = parsePlayer(root["player"_L1]);
++    const auto page = parseSize(pageObject);
++    const auto dpr = parseNumber(pageObject["dpr"_L1], MIN_DPR, MAX_DPR);
++    const auto window = parseRect(windowObject);
++    const auto title = windowObject["title"_L1];
++    const auto browser = parseBrowser(root["browser"_L1]);
++
++    if (tab.isEmpty() || tab.size() > MAX_TAB_LENGTH || seq < 0 || !channel ||
++        !visible.isBool() || !focused.isBool() || !show.isBool() || !chat ||
++        !player || !page || !dpr || !window || !title.isString() || !browser)
++    {
++        return std::nullopt;
++    }
++
++    std::optional<QPointF> pageScreen;
++    if (browser == BrowserKind::Firefox || pageObject.contains("screenX"_L1) ||
++        pageObject.contains("screenY"_L1))
++    {
++        pageScreen =
++            parsePoint(pageObject["screenX"_L1], pageObject["screenY"_L1]);
++        if (!pageScreen)
++        {
++            return std::nullopt;
++        }
++    }
++
++    return StreamState{
++        .tab = tab,
++        .seq = seq,
++        .channel = *channel,
++        .visible = visible.toBool(),
++        .focused = focused.toBool(),
++        .show = show.toBool(),
++        .chat = *chat,
++        .player = *player,
++        .page = *page,
++        .dpr = *dpr,
++        .pageScreen = pageScreen,
++        .window = *window,
++        .title = title.toString(),
++        .browser = *browser,
++    };
++}
++
++}  // namespace
++
++Expected<StreamState, StateError> parseStreamState(const QByteArray &json)
++{
++    // Empty if it isn't valid JSON or not an object
++    const auto root = QJsonDocument::fromJson(json).object();
++
++    // First, because another protocol can have other fields
++    const auto protocol = root["protocol"_L1].toInteger(-1);
++    if (protocol < 0)
++    {
++        return makeUnexpected(StateError::Malformed);
++    }
++    if (protocol != PROTOCOL)
++    {
++        return makeUnexpected(StateError::WrongProtocol);
++    }
++
++    auto state = parseFields(root);
++    if (!state)
++    {
++        return makeUnexpected(StateError::Malformed);
++    }
++    return *std::move(state);
++}
++
++}  // namespace chatterino
+diff --git a/src/util/StreamState.hpp b/src/util/StreamState.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9321c7eed7f64ea203831e40d67a2b92cd849717
+--- /dev/null
++++ b/src/util/StreamState.hpp
+@@ -0,0 +1,59 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include "util/Expected.hpp"
++
++#include <QByteArray>
++#include <QPointF>
++#include <QRectF>
++#include <QSizeF>
++#include <QString>
++
++#include <cstdint>
++#include <optional>
++
++namespace chatterino {
++
++/// The side of the chat that the player is on
++enum class PlayerSide : uint8_t { Left, Right, Above, Below };
++enum class BrowserKind : uint8_t { Firefox, Chromium };
++
++/// What the userscript says about a Twitch page, in the browser's own units.
++/// BrowserWindows.hpp converts them to physical pixels.
++struct StreamState {
++    /// Random id of the page
++    QString tab;
++    qint64 seq{};
++    /// Lower case; empty if the page isn't a channel
++    QString channel;
++    bool visible{};
++    bool focused{};
++    bool show{};
++    /// Relative to the page; all zeros if there's no visible chat
++    QRectF chat;
++    PlayerSide player{};
++    QSizeF page;
++    /// Physical pixels per CSS pixel, including the page's zoom
++    double dpr = 1;
++    /// Where the page is on the screen. Chromium doesn't tell.
++    std::optional<QPointF> pageScreen;
++    QRectF window;
++    QString title;
++    BrowserKind browser{};
++};
++
++enum class StateError : uint8_t {
++    Malformed,
++    /// The userscript and the app don't fit together, one needs an update
++    WrongProtocol,
++};
++
++/// Parses a message from outside. Anything unexpected is refused, never
++/// replaced by a default. The numbers are small enough that they can be added
++/// up, multiplied by `dpr` and rounded to an int.
++Expected<StreamState, StateError> parseStreamState(const QByteArray &json);
++
++}  // namespace chatterino
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index f6617429beba3eb428d650949479343c03b3c8bc..da979f8cff4688a321803ccba50756892a30a01d 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -59,6 +59,8 @@ set(test_SOURCES
+     ${CMAKE_CURRENT_LIST_DIR}/src/EventSubMessages.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/src/WebSocketPool.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/src/NativeMessaging.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/src/BrowserWindows.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/src/StreamState.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/src/NotificationController.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/src/ImageUploader.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
+diff --git a/tests/src/BrowserWindows.cpp b/tests/src/BrowserWindows.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9d07c5412
+--- /dev/null
++++ b/tests/src/BrowserWindows.cpp
+@@ -0,0 +1,391 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "util/BrowserWindows.hpp"
++
++#include "Test.hpp"
++
++#include <optional>
++#include <utility>
++#include <vector>
++
++using namespace chatterino;
++using namespace Qt::Literals;
++
++namespace {
++
++const auto TITLE = u"forsen - Twitch"_s;
++const auto FIREFOX_TITLE = u"forsen - Twitch \u2014 Mozilla Firefox"_s;
++const auto EDGE_TITLE = u"forsen - Twitch - Personal - Microsoft Edge"_s;
++const auto OTHER_FIREFOX_TITLE = u"xqc - Twitch \u2014 Mozilla Firefox"_s;
++
++/// A page whose browser reports `window` as its position and size
++StreamState page(BrowserKind browser, QRectF window, double dpr = 1)
++{
++    return {
++        .tab = "tab",
++        .channel = "forsen",
++        .visible = true,
++        .show = true,
++        .dpr = dpr,
++        .window = window,
++        .title = TITLE,
++        .browser = browser,
++    };
++}
++
++BrowserWindow firefox(WindowId id, QRect rect,
++                      const QString &title = FIREFOX_TITLE)
++{
++    return {
++        .id = id,
++        .browser = BrowserKind::Firefox,
++        .rect = rect,
++        .frame = rect,
++        .title = title,
++    };
++}
++
++BrowserWindow edge(WindowId id, QRect rect, double scale = 1,
++                   const QString &title = EDGE_TITLE)
++{
++    return {
++        .id = id,
++        .browser = BrowserKind::Chromium,
++        .rect = rect,
++        .frame = rect,
++        .scale = scale,
++        .title = title,
++    };
++}
++
++void expectMatch(const StreamState &state,
++                 const std::vector<BrowserWindow> &windows, MatchKind kind,
++                 WindowId id)
++{
++    const auto match = matchWindow(state, windows);
++    EXPECT_EQ(static_cast<int>(match.kind), static_cast<int>(kind));
++    EXPECT_EQ(match.id, id);
++}
++
++}  // namespace
++
++TEST(BrowserWindows, FirefoxZoomedAt150Percent)
++{
++    // Without errors, Firefox would report {200.2, 99.7, 1100.0, 660.0}
++    const std::vector windows{firefox(1, {273, 136, 1500, 900})};
++    const auto reported = [](double widthError) {
++        return page(BrowserKind::Firefox,
++                    {273 / 1.3636 + 1, 136 / 1.3636 + 1,
++                     1500 / 1.3636 + widthError, 900 / 1.3636 + 8},
++                    1.3636);
++    };
++
++    // The errors that were measured. 12 is more than 4 pixels.
++    expectMatch(reported(12), windows, MatchKind::Position, 1);
++    // At this width, 4 pixels + 1.2% are 17.4
++    expectMatch(reported(17), windows, MatchKind::Position, 1);
++    expectMatch(reported(18), windows, MatchKind::None, 0);
++}
++
++TEST(BrowserWindows, EdgeMaximizedUsesTheFrame)
++{
++    const auto state = page(BrowserKind::Chromium, {0, 0, 1920, 1032});
++    auto window = edge(1, {-8, -8, 1936, 1048});
++    window.frame = {0, 0, 1920, 1032};
++    window.maximized = true;
++    expectMatch(state, {window}, MatchKind::Position, 1);
++
++    // Otherwise the rect counts: 8 pixels are too much for a position of 0
++    window.maximized = false;
++    window.title = "";
++    expectMatch(state, {window}, MatchKind::None, 0);
++}
++
++TEST(BrowserWindows, FirefoxMaximizedUsesTheRect)
++{
++    auto window = firefox(1, {-8, -8, 1936, 1048}, "");
++    window.frame = {0, 0, 1920, 1032};
++    window.maximized = true;
++    expectMatch(page(BrowserKind::Firefox, {-8, -8, 1936, 1048}), {window},
++                MatchKind::Position, 1);
++    expectMatch(page(BrowserKind::Firefox, {0, 0, 1920, 1032}), {window},
++                MatchKind::None, 0);
++}
++
++TEST(BrowserWindows, WindowsTwentyPixelsApart)
++{
++    // Same title, so only the position can tell them apart
++    const std::vector windows{
++        firefox(1, {100, 100, 1200, 800}),
++        firefox(2, {120, 100, 1200, 800}),
++    };
++    expectMatch(page(BrowserKind::Firefox, {100, 100, 1200, 800}), windows,
++                MatchKind::Position, 1);
++    expectMatch(page(BrowserKind::Firefox, {120, 100, 1200, 800}), windows,
++                MatchKind::Position, 2);
++}
++
++TEST(BrowserWindows, BothMaximizedGoesByTitle)
++{
++    const auto state = page(BrowserKind::Firefox, {-8, -8, 1936, 1048});
++    const auto other = firefox(1, {-8, -8, 1936, 1048}, OTHER_FIREFOX_TITLE);
++    const auto right = firefox(2, {-8, -8, 1936, 1048});
++    expectMatch(state, {other, right}, MatchKind::Title, 2);
++    expectMatch(state, {right, other}, MatchKind::Title, 2);
++
++    // Another window with the title, but in another place, doesn't count
++    const auto elsewhere = firefox(3, {500, -8, 1936, 1048});
++    expectMatch(state, {elsewhere, other, right}, MatchKind::Title, 2);
++}
++
++TEST(BrowserWindows, SameTitleIsAmbiguous)
++{
++    const auto state = page(BrowserKind::Firefox, {-8, -8, 1936, 1048});
++    expectMatch(state,
++                {
++                    firefox(1, {-8, -8, 1936, 1048}),
++                    firefox(2, {-8, -8, 1936, 1048}),
++                },
++                MatchKind::Ambiguous, 0);
++    // The title of neither
++    expectMatch(state,
++                {
++                    firefox(1, {-8, -8, 1936, 1048}, OTHER_FIREFOX_TITLE),
++                    firefox(2, {-8, -8, 1936, 1048}, OTHER_FIREFOX_TITLE),
++                },
++                MatchKind::Ambiguous, 0);
++    // The title of both, and neither position
++    expectMatch(state,
++                {
++                    firefox(1, {500, -8, 1936, 1048}),
++                    firefox(2, {900, -8, 1936, 1048}),
++                },
++                MatchKind::Ambiguous, 0);
++}
++
++TEST(BrowserWindows, OtherBrowsersAndMinimizedDontCount)
++{
++    const QRect rect(100, 100, 1200, 800);
++    const auto state = page(BrowserKind::Firefox, rect);
++    auto minimized = firefox(2, rect);
++    minimized.minimized = true;
++
++    expectMatch(state, {}, MatchKind::None, 0);
++    expectMatch(state, {edge(1, rect, 1, FIREFOX_TITLE), minimized},
++                MatchKind::None, 0);
++    expectMatch(state,
++                {edge(1, rect, 1, FIREFOX_TITLE), minimized, firefox(3, rect)},
++                MatchKind::Position, 3);
++}
++
++TEST(BrowserWindows, ChatPositionFirefox)
++{
++    auto state = page(BrowserKind::Firefox, {60, 20, 1200, 800});
++    state.pageScreen = {68, 113};
++    state.chat = {0, 50, 200, 300};
++    const auto window = firefox(1, {60, 20, 1200, 800});
++    EXPECT_EQ(chatOnScreen(state, window), QRect(68, 163, 200, 300));
++
++    // Without the page's position, there's nothing to go by
++    state.pageScreen = std::nullopt;
++    EXPECT_EQ(chatOnScreen(state, window), std::nullopt);
++}
++
++TEST(BrowserWindows, ChatPositionFirefoxZoomed)
++{
++    // At 150% scaling. (40 + 10) * 1.5 = 75, (80 + 50) * 1.5 = 195
++    auto state = page(BrowserKind::Firefox, {40, 20, 800, 600}, 1.5);
++    state.pageScreen = {40, 80};
++    state.chat = {10, 50, 200, 300};
++    EXPECT_EQ(chatOnScreen(state, firefox(1, {60, 30, 1200, 900})),
++              QRect(75, 195, 300, 450));
++
++    // The edges are rounded, not the size: from 60.6 to 91.2, which is 30.6
++    // wide, is 61 to 91
++    state.chat = {0.4, 50, 20.4, 300};
++    EXPECT_EQ(chatOnScreen(state, firefox(1, {60, 30, 1200, 900})),
++              QRect(61, 195, 30, 450));
++}
++
++TEST(BrowserWindows, ChatPositionEdge)
++{
++    auto state = page(BrowserKind::Chromium, {66, 96, 893, 590}, 1.25);
++    // 1100x640 in physical pixels
++    state.page = {880, 512};
++    state.chat = {580, 40, 300, 472};
++    auto window = edge(1, {83, 120, 1116, 738}, 1.25);
++    // The page and a sidebar of the same height
++    window.pages = {{91, 210, 1100, 640}, {0, 0, 300, 640}};
++
++    // 91 + 580 * 1.25 = 816, 210 + 40 * 1.25 = 260
++    EXPECT_EQ(chatOnScreen(state, window), QRect(816, 260, 375, 590));
++
++    std::swap(window.pages[0], window.pages[1]);
++    EXPECT_EQ(chatOnScreen(state, window), QRect(816, 260, 375, 590));
++
++    // A sidebar that reports to be a page isn't the 1100 pixels wide one
++    window.pages = {{0, 0, 300, 640}};
++    EXPECT_EQ(chatOnScreen(state, window), std::nullopt);
++    window.pages = {};
++    EXPECT_EQ(chatOnScreen(state, window), std::nullopt);
++}
++
++TEST(BrowserWindows, EdgePageSizeCanBeFourPixelsOff)
++{
++    auto state = page(BrowserKind::Chromium, {83, 120, 1116, 738});
++    state.page = {1100, 640};
++    state.chat = {0, 0, 300, 600};
++    auto window = edge(1, {83, 120, 1116, 738});
++
++    window.pages = {{91, 210, 1104, 636}};
++    EXPECT_EQ(chatOnScreen(state, window), QRect(91, 210, 300, 600));
++    window.pages = {{91, 210, 1105, 640}};
++    EXPECT_EQ(chatOnScreen(state, window), std::nullopt);
++    window.pages = {{91, 210, 1100, 635}};
++    EXPECT_EQ(chatOnScreen(state, window), std::nullopt);
++}
++
++TEST(BrowserWindows, EdgeWithTwoEqualPagesGivesNothing)
++{
++    // Split view. The chat would fit in the window for both.
++    auto state = page(BrowserKind::Chromium, {0, 0, 1216, 738});
++    state.page = {600, 640};
++    state.chat = {300, 0, 300, 640};
++    auto window = edge(1, {0, 0, 1216, 738});
++
++    window.pages = {{8, 90, 600, 640}};
++    EXPECT_EQ(chatOnScreen(state, window), QRect(308, 90, 300, 640));
++    window.pages = {{8, 90, 600, 640}, {608, 90, 600, 640}};
++    EXPECT_EQ(chatOnScreen(state, window), std::nullopt);
++}
++
++TEST(BrowserWindows, MonitorLeftOfAndAboveTheMainOne)
++{
++    // Firefox at 125%: -1920 / 1.25 = -1536, -400 / 1.25 = -320
++    auto state = page(BrowserKind::Firefox, {-1536, -320, 960, 640}, 1.25);
++    state.pageScreen = {-1528, -240};
++    state.chat = {0, 40, 240, 480};
++    const auto left = firefox(1, {-1920, -400, 1200, 800});
++    const auto mirrored = firefox(2, {1920, 400, 1200, 800});
++    expectMatch(state, {mirrored, left}, MatchKind::Position, 1);
++    // -1528 * 1.25 = -1910, (-240 + 40) * 1.25 = -250
++    EXPECT_EQ(chatOnScreen(state, left), QRect(-1910, -250, 300, 600));
++
++    // Edge at 100%, with the chat on the right of its page
++    auto edgeState = page(BrowserKind::Chromium, {-1920, -400, 1200, 800});
++    edgeState.page = {1184, 692};
++    edgeState.chat = {984, 0, 200, 692};
++    auto edgeWindow = edge(3, {-1920, -400, 1200, 800});
++    edgeWindow.pages = {{-1912, -300, 1184, 692}};
++    expectMatch(edgeState, {edgeWindow}, MatchKind::Position, 3);
++    EXPECT_EQ(chatOnScreen(edgeState, edgeWindow), QRect(-928, -300, 200, 692));
++}
++
++TEST(BrowserWindows, SecondMonitorWithOtherScaling)
++{
++    // On a monitor at 150% that is right of one with 1920 pixels at 100%.
++    // Which of these positions Edge reports wasn't measured.
++    const std::vector windows{edge(1, {2020, 150, 1500, 900}, 1.5)};
++
++    // All of it scaled: 2020 / 1.5
++    expectMatch(page(BrowserKind::Chromium, {1347, 100, 1000, 600}), windows,
++                MatchKind::Position, 1);
++    // Only the part on that monitor scaled: 1920 + 100 / 1.5
++    expectMatch(page(BrowserKind::Chromium, {1987, 100, 1000, 600}), windows,
++                MatchKind::Title, 1);
++
++    // Then the title and the size have to be right
++    auto otherTitle = page(BrowserKind::Chromium, {1987, 100, 1000, 600});
++    otherTitle.title = "xqc - Twitch";
++    expectMatch(otherTitle, windows, MatchKind::None, 0);
++    expectMatch(page(BrowserKind::Chromium, {1987, 100, 1000, 700}), windows,
++                MatchKind::None, 0);
++}
++
++TEST(BrowserWindows, ChatOutsideTheWindowGivesNothing)
++{
++    // The frame goes from 60 to 1260 and from 20 to 820
++    const auto window = firefox(1, {60, 20, 1200, 800});
++    const auto chatAt = [&](QRectF chat) {
++        auto state = page(BrowserKind::Firefox, {60, 20, 1200, 800});
++        state.pageScreen = {0, 0};
++        state.chat = chat;
++        return chatOnScreen(state, window);
++    };
++
++    // 4 pixels outside are fine
++    EXPECT_EQ(chatAt({56, 16, 1208, 808}), QRect(56, 16, 1208, 808));
++    // 5 on one side are not
++    EXPECT_EQ(chatAt({55, 100, 300, 600}), std::nullopt);
++    EXPECT_EQ(chatAt({100, 15, 300, 600}), std::nullopt);
++    EXPECT_EQ(chatAt({965, 100, 300, 600}), std::nullopt);
++    EXPECT_EQ(chatAt({100, 225, 300, 600}), std::nullopt);
++    // Another monitor
++    EXPECT_EQ(chatAt({2000, 100, 300, 600}), std::nullopt);
++
++    // The page has no visible chat
++    EXPECT_EQ(chatAt({0, 0, 0, 0}), std::nullopt);
++    EXPECT_EQ(chatAt({100, 100, 0, 600}), std::nullopt);
++}
++
++TEST(BrowserWindows, MenuOnEachSide)
++{
++    const QRect frame(0, 0, 1920, 1032);
++
++    // Chat on the left edge, player right of it
++    EXPECT_EQ(dockedMenu({0, 100, 340, 900}, PlayerSide::Right, 300, frame),
++              QRect(340, 100, 300, 900));
++    // Chat on the right edge, player left of it: 1580 - 300 = 1280
++    EXPECT_EQ(dockedMenu({1580, 100, 340, 900}, PlayerSide::Left, 300, frame),
++              QRect(1280, 100, 300, 900));
++    // Chat from 400 to 700 below or above the player
++    EXPECT_EQ(dockedMenu({300, 400, 600, 300}, PlayerSide::Above, 300, frame),
++              QRect(300, 100, 600, 300));
++    EXPECT_EQ(dockedMenu({300, 400, 600, 300}, PlayerSide::Below, 300, frame),
++              QRect(300, 700, 600, 300));
++}
++
++TEST(BrowserWindows, MenuGetsNarrowerWhenSpaceIsTight)
++{
++    const QRect frame(0, 0, 1920, 1032);
++
++    // 180 pixels are left between the chat and the frame's edge
++    EXPECT_EQ(dockedMenu({180, 100, 340, 900}, PlayerSide::Left, 300, frame),
++              QRect(0, 100, 180, 900));
++    EXPECT_EQ(dockedMenu({1400, 100, 340, 900}, PlayerSide::Right, 300, frame),
++              QRect(1740, 100, 180, 900));
++    EXPECT_EQ(dockedMenu({300, 180, 600, 400}, PlayerSide::Above, 300, frame),
++              QRect(300, 0, 600, 180));
++    EXPECT_EQ(dockedMenu({300, 452, 600, 400}, PlayerSide::Below, 300, frame),
++              QRect(300, 852, 600, 180));
++
++    // The same on a monitor left of and above the main one, where the frame
++    // goes from -1920 to -720 and from -400 to 400
++    const QRect otherFrame(-1920, -400, 1200, 800);
++    EXPECT_EQ(
++        dockedMenu({-1740, -300, 340, 600}, PlayerSide::Left, 300, otherFrame),
++        QRect(-1920, -300, 180, 600));
++    EXPECT_EQ(
++        dockedMenu({-1240, -300, 340, 600}, PlayerSide::Right, 300, otherFrame),
++        QRect(-900, -300, 180, 600));
++
++    // No space, or the chat is a few pixels outside
++    EXPECT_EQ(dockedMenu({0, 100, 340, 900}, PlayerSide::Left, 300, frame),
++              QRect(0, 100, 0, 900));
++    EXPECT_EQ(dockedMenu({1584, 100, 340, 900}, PlayerSide::Right, 300, frame),
++              QRect(1924, 100, 0, 900));
++}
++
++TEST(BrowserWindows, TitlePrefix)
++{
++    const auto window = u"x - Twitch \u2014 Mozilla Firefox"_s;
++    EXPECT_TRUE(titleBelongsTo(window, "x - Twitch"));
++    EXPECT_TRUE(titleBelongsTo("x - Twitch", "x - Twitch"));
++    EXPECT_FALSE(titleBelongsTo(window, ""));
++    EXPECT_FALSE(titleBelongsTo("", ""));
++    EXPECT_FALSE(titleBelongsTo("", "x - Twitch"));
++    // Not at the start
++    EXPECT_FALSE(titleBelongsTo(window, "Twitch"));
++}
+diff --git a/tests/src/StreamState.cpp b/tests/src/StreamState.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ff607e4d7b84cc215a5a1e733e173a72f42b75c
+--- /dev/null
++++ b/tests/src/StreamState.cpp
+@@ -0,0 +1,323 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "util/StreamState.hpp"
++
++#include "Test.hpp"
++
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QStringList>
++
++#include <optional>
++#include <utility>
++#include <vector>
++
++using namespace chatterino;
++using namespace Qt::Literals;
++
++namespace {
++
++// Every number is different, so that mixed up fields are noticed
++const QByteArray VALID = R"({
++    "protocol": 1,
++    "tab": "k3j9x2",
++    "seq": 42,
++    "channel": "forsen",
++    "visible": true,
++    "focused": true,
++    "show": true,
++    "chat": { "x": 1580.5, "y": 50, "width": 340, "height": 900 },
++    "player": "right",
++    "page": {
++        "width": 1920, "height": 950, "dpr": 1.25,
++        "screenX": -7, "screenY": 85.5
++    },
++    "window": {
++        "x": -8, "y": -9, "width": 1936, "height": 1048,
++        "title": "forsen - Twitch"
++    },
++    "browser": "firefox"
++})"_ba;
++
++const QStringList NUMBERS{
++    "chat.x",        "chat.y",      "chat.width", "chat.height",
++    "page.width",    "page.height", "page.dpr",   "page.screenX",
++    "page.screenY",  "window.x",    "window.y",   "window.width",
++    "window.height",
++};
++
++/// The valid message with one field changed, or removed if `value` is
++/// undefined. "page.dpr" is `dpr` in `page`.
++QByteArray changed(const QString &field, const QJsonValue &value,
++                   const QByteArray &json = VALID)
++{
++    auto root = QJsonDocument::fromJson(json).object();
++    const auto dot = field.indexOf('.');
++    if (dot < 0)
++    {
++        root.insert(field, value);
++    }
++    else
++    {
++        auto inner = root.value(field.left(dot)).toObject();
++        inner.insert(field.mid(dot + 1), value);
++        root.insert(field.left(dot), inner);
++    }
++    return QJsonDocument(root).toJson();
++}
++
++/// Nothing if the message was accepted
++std::optional<StateError> errorOf(const QByteArray &json)
++{
++    const auto state = parseStreamState(json);
++    if (state)
++    {
++        return std::nullopt;
++    }
++    return state.error();
++}
++
++}  // namespace
++
++TEST(StreamState, ParsesAValidMessage)
++{
++    const auto state = parseStreamState(VALID);
++    ASSERT_TRUE(state.has_value());
++
++    EXPECT_EQ(state->tab, "k3j9x2");
++    EXPECT_EQ(state->seq, 42);
++    EXPECT_EQ(state->channel, "forsen");
++    EXPECT_TRUE(state->visible);
++    EXPECT_TRUE(state->focused);
++    EXPECT_TRUE(state->show);
++    EXPECT_EQ(state->chat, QRectF(1580.5, 50, 340, 900));
++    EXPECT_EQ(state->player, PlayerSide::Right);
++    EXPECT_EQ(state->page, QSizeF(1920, 950));
++    EXPECT_EQ(state->dpr, 1.25);
++    EXPECT_EQ(state->pageScreen, QPointF(-7, 85.5));
++    EXPECT_EQ(state->window, QRectF(-8, -9, 1936, 1048));
++    EXPECT_EQ(state->title, "forsen - Twitch");
++    EXPECT_EQ(state->browser, BrowserKind::Firefox);
++}
++
++TEST(StreamState, KeepsTheFlagsApart)
++{
++    const auto hidden = parseStreamState(changed("visible", false));
++    ASSERT_TRUE(hidden.has_value());
++    EXPECT_FALSE(hidden->visible);
++    EXPECT_TRUE(hidden->focused);
++    EXPECT_TRUE(hidden->show);
++
++    const auto unfocused = parseStreamState(changed("focused", false));
++    ASSERT_TRUE(unfocused.has_value());
++    EXPECT_TRUE(unfocused->visible);
++    EXPECT_FALSE(unfocused->focused);
++    EXPECT_TRUE(unfocused->show);
++
++    const auto notShown = parseStreamState(changed("show", false));
++    ASSERT_TRUE(notShown.has_value());
++    EXPECT_TRUE(notShown->visible);
++    EXPECT_TRUE(notShown->focused);
++    EXPECT_FALSE(notShown->show);
++}
++
++TEST(StreamState, ParsesEverySide)
++{
++    const std::vector<std::pair<QString, PlayerSide>> sides{
++        {"left", PlayerSide::Left},
++        {"right", PlayerSide::Right},
++        {"above", PlayerSide::Above},
++        {"below", PlayerSide::Below},
++    };
++    for (const auto &[name, side] : sides)
++    {
++        const auto state = parseStreamState(changed("player", name));
++        ASSERT_TRUE(state.has_value()) << name;
++        EXPECT_EQ(state->player, side) << name;
++    }
++}
++
++TEST(StreamState, ParsesChromiumWithoutScreenPositionAndWithoutAChat)
++{
++    // What the userscript sends if there's no visible chat
++    const auto state = parseStreamState(R"({
++        "protocol": 1, "tab": "a", "seq": 0, "channel": "forsen",
++        "visible": true, "focused": false, "show": false,
++        "chat": { "x": 0, "y": 0, "width": 0, "height": 0 },
++        "player": "right",
++        "page": { "width": 880, "height": 512, "dpr": 1 },
++        "window": { "x": 0, "y": 0, "width": 896, "height": 600, "title": "" },
++        "browser": "chromium"
++    })"_ba);
++    ASSERT_TRUE(state.has_value());
++
++    EXPECT_EQ(state->seq, 0);
++    EXPECT_FALSE(state->show);
++    EXPECT_EQ(state->chat, QRectF(0, 0, 0, 0));
++    EXPECT_EQ(state->pageScreen, std::nullopt);
++    EXPECT_EQ(state->title, "");
++    EXPECT_EQ(state->browser, BrowserKind::Chromium);
++}
++
++TEST(StreamState, NullChannelIsEmpty)
++{
++    const auto state = parseStreamState(changed("channel", QJsonValue::Null));
++    ASSERT_TRUE(state.has_value());
++    EXPECT_EQ(state->channel, "");
++}
++
++TEST(StreamState, LowercasesTheChannel)
++{
++    const auto state = parseStreamState(changed("channel", "ForSen"));
++    ASSERT_TRUE(state.has_value());
++    EXPECT_EQ(state->channel, "forsen");
++
++    const auto edges = parseStreamState(changed("channel", "AZaz09_"));
++    ASSERT_TRUE(edges.has_value());
++    EXPECT_EQ(edges->channel, "azaz09_");
++}
++
++TEST(StreamState, RefusesBadChannels)
++{
++    EXPECT_EQ(errorOf(changed("channel", QString(25, 'a'))), std::nullopt);
++
++    const QList<QJsonValue> bad{
++        "/whispers",
++        "a b",
++        "a\n",
++        "a-b",
++        "",
++        QString(26, 'a'),
++        u"\u00E4"_s,      // a umlaut
++        u"\u212Aappa"_s,  // Kelvin sign, k in lower case
++        u"\u0130nfo"_s,   // I with a dot, i and a combining dot in lower case
++        u"a\u0661"_s,     // Arabic digit one
++        5,
++        true,
++        QJsonArray{"forsen"},
++    };
++    for (const auto &channel : bad)
++    {
++        const auto json = changed("channel", channel);
++        EXPECT_EQ(errorOf(json), StateError::Malformed) << json;
++    }
++}
++
++TEST(StreamState, RefusesWrongTypes)
++{
++    const std::vector<std::pair<QString, QJsonValue>> cases{
++        {"tab", 5},
++        {"seq", "1"},
++        {"seq", true},
++        {"visible", 1},
++        {"focused", "true"},
++        {"show", QJsonValue::Null},
++        {"chat", QJsonArray{}},
++        {"chat", QJsonValue::Null},
++        {"player", "up"},
++        {"player", "Right"},
++        {"player", 1},
++        {"page", "1920x950"},
++        {"window", QJsonArray{-8, -9, 1936, 1048}},
++        {"window.title", QJsonValue::Null},
++        {"browser", "opera"},
++        {"browser", QJsonValue::Null},
++    };
++    for (const auto &[field, value] : cases)
++    {
++        const auto json = changed(field, value);
++        EXPECT_EQ(errorOf(json), StateError::Malformed) << json;
++    }
++    for (const auto &field : NUMBERS)
++    {
++        EXPECT_EQ(errorOf(changed(field, "1")), StateError::Malformed) << field;
++        EXPECT_EQ(errorOf(changed(field, QJsonValue::Null)),
++                  StateError::Malformed)
++            << field;
++    }
++}
++
++TEST(StreamState, RefusesMissingFields)
++{
++    // Firefox always sends screenX and screenY, which are in NUMBERS
++    const auto fields =
++        NUMBERS + QStringList{"tab",     "seq",    "channel",      "visible",
++                              "focused", "show",   "chat",         "player",
++                              "page",    "window", "window.title", "browser"};
++    for (const auto &field : fields)
++    {
++        EXPECT_EQ(errorOf(changed(field, QJsonValue::Undefined)),
++                  StateError::Malformed)
++            << field;
++    }
++
++    // Half a position is wrong for every browser
++    const auto chromium = changed("browser", "chromium");
++    EXPECT_EQ(errorOf(changed("page.screenX", QJsonValue::Undefined, chromium)),
++              StateError::Malformed);
++}
++
++TEST(StreamState, RefusesUnusableNumbers)
++{
++    const std::vector<std::pair<QString, QJsonValue>> cases{
++        {"seq", -1},         {"seq", 1.5},         {"seq", 1e300},
++        {"page.dpr", 0},     {"page.dpr", -1},     {"page.dpr", 1e9},
++        {"chat.width", -1},  {"chat.height", -1},  {"page.width", -1},
++        {"page.height", -1}, {"window.width", -1}, {"window.height", -1},
++    };
++    for (const auto &[field, value] : cases)
++    {
++        const auto json = changed(field, value);
++        EXPECT_EQ(errorOf(json), StateError::Malformed) << json;
++    }
++    // More than fits in an int once it's scaled
++    for (const auto &field : NUMBERS)
++    {
++        EXPECT_EQ(errorOf(changed(field, 1e9)), StateError::Malformed) << field;
++        EXPECT_EQ(errorOf(changed(field, -1e9)), StateError::Malformed)
++            << field;
++    }
++
++    // Too big for a double
++    auto infinite = VALID;
++    infinite.replace("1580.5", "1e999");
++    EXPECT_EQ(errorOf(infinite), StateError::Malformed);
++
++    // What browsers do send: a minimized window at 30% zoom, and the zoom of
++    // 25% and 500% on a screen with 500% scaling
++    EXPECT_EQ(errorOf(changed("window.x", -32000 / 0.3)), std::nullopt);
++    EXPECT_EQ(errorOf(changed("page.dpr", 0.25)), std::nullopt);
++    EXPECT_EQ(errorOf(changed("page.dpr", 25)), std::nullopt);
++}
++
++TEST(StreamState, LimitsTheTab)
++{
++    EXPECT_EQ(errorOf(changed("tab", QString(64, 'a'))), std::nullopt);
++    EXPECT_EQ(errorOf(changed("tab", QString(65, 'a'))), StateError::Malformed);
++    EXPECT_EQ(errorOf(changed("tab", "")), StateError::Malformed);
++}
++
++TEST(StreamState, ReportsWrongProtocol)
++{
++    EXPECT_EQ(errorOf(changed("protocol", 2)), StateError::WrongProtocol);
++    // The other fields of a newer protocol aren't known
++    EXPECT_EQ(errorOf(R"({"protocol": 2})"), StateError::WrongProtocol);
++
++    EXPECT_EQ(errorOf(changed("protocol", QJsonValue::Undefined)),
++              StateError::Malformed);
++    EXPECT_EQ(errorOf(changed("protocol", "1")), StateError::Malformed);
++    EXPECT_EQ(errorOf(changed("protocol", 1.5)), StateError::Malformed);
++}
++
++TEST(StreamState, RefusesOtherData)
++{
++    EXPECT_EQ(errorOf(""), StateError::Malformed);
++    EXPECT_EQ(errorOf("{"), StateError::Malformed);
++    EXPECT_EQ(errorOf("[]"), StateError::Malformed);
++    EXPECT_EQ(errorOf("null"), StateError::Malformed);
++    EXPECT_EQ(errorOf("[" + VALID + "]"), StateError::Malformed);
++    EXPECT_EQ(errorOf(VALID + "x"), StateError::Malformed);
++}
