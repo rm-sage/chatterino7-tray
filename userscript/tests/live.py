@@ -228,12 +228,14 @@ def side(driver, app, width, scroll):
     """The player's side in a window of that width, scrolled or not"""
     driver.set_window_rect(20, 20, width, 950)
     time.sleep(2)
-    driver.execute_script("""
-        for (let e = document.querySelector('.persistent-player'); e;
-             e = e.parentElement) {
-          e.scrollTop = arguments[0];
-        }""", scroll)
-    time.sleep(1.5)
+    # Twitch loads the rest of the page while scrolling
+    for _ in range(5):
+        driver.execute_script("""
+            for (let e = document.querySelector('.persistent-player'); e;
+                 e = e.parentElement) {
+              e.scrollTop = arguments[0];
+            }""", scroll)
+        time.sleep(0.7)
     message = app.messages[-1]
     inner, player, chat = driver.execute_script("""
         return [innerWidth, ...['.persistent-player', '.right-column .chat-shell']

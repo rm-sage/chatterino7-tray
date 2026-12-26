@@ -97,12 +97,13 @@
     }
     const p = player.getBoundingClientRect();
     // The player scrolls with the page and the chat doesn't, so its height
-    // only matters if they aren't next to each other
+    // only matters in the portrait layout. In windows under 920 px, a narrow
+    // chat lies over one side of the player.
     const overlap = Math.min(c.right, p.right) - Math.max(c.left, p.left);
-    if (overlap < c.width / 2) {
-      return p.left + p.right < c.left + c.right ? 'left' : 'right';
+    if (overlap >= c.width / 2 && c.width >= p.width * 0.75) {
+      return p.top + p.bottom < c.top + c.bottom ? 'above' : 'below';
     }
-    return p.top + p.bottom < c.top + c.bottom ? 'above' : 'below';
+    return p.left + p.right < c.left + c.right ? 'left' : 'right';
   }
 
   /** Whether a menu or a window of the page is over the chat */
@@ -223,7 +224,7 @@
   const ANSWER_LIMIT = 3000;
   /** Until then, only one page asks for the key */
   const ASK_INTERVAL = 60000;
-  /** A page that is still there after this time wasn't closed or reloaded */
+  /** A page that stays visible for this time wasn't left, closed or reloaded */
   const CANCEL_TIME = 2000;
 
   let seq = 0;
@@ -233,6 +234,7 @@
   let request = null;
   /** The next message is sent even if nothing changed */
   let mustRepeat = false;
+  let cancelTimer = null;
 
   /** Says it once. `name` is where that is remembered */
   function tell(problem, name = 'problem', value = problem) {
@@ -249,12 +251,10 @@
     for (;;) {
       const answer = prompt(question);
       if (answer === null) {
-        // Leaving the page or the tab can end the question as well
-        setTimeout(() => {
-          if (isPageVisible()) {
-            GM_setValue('wasAsked', true);
-          }
-        }, CANCEL_TIME);
+        // Leaving the page or the tab can end the question as well. Then,
+        // update() stops this timer.
+        GM_setValue('askedAt', Date.now());
+        cancelTimer = setTimeout(() => GM_setValue('wasAsked', true), CANCEL_TIME);
         return;
       }
       const connection = answer.replace(/[\s"'`“”„‘’]/g, '');
@@ -402,6 +402,9 @@
   function update() {
     clearTimeout(updateTimer);
     updateTimer = null;
+    if (!isPageVisible()) {
+      clearTimeout(cancelTimer);
+    }
     // A hidden tab only says that it's hidden. Its timers hardly run.
     if (!isPageVisible() && !sent?.visible) {
       return;
@@ -420,7 +423,8 @@
     const state = describe(parts, now);
     if (state.channel && state.visible && !GM_getValue('connection') &&
         !GM_getValue('wasAsked') &&
-        Date.now() - GM_getValue('askedAt', 0) >= ASK_INTERVAL) {
+        // Also if the clock was set back
+        Math.abs(Date.now() - GM_getValue('askedAt', 0)) >= ASK_INTERVAL) {
       enterKey();
       return;
     }
