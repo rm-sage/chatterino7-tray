@@ -37,6 +37,13 @@ jobs:
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n app -D app
           status=0
           while read -r script arguments; do
+            unset OVERLAY_RED
+            if [[ $script = RED=* ]]; then
+              export OVERLAY_RED=${script#RED=}
+              echo "=== without the rule: $OVERLAY_RED"
+              sed -i 's/^ATTEMPTS = 3/ATTEMPTS = 1/' scripts/test_overlay.py
+              script=test_overlay
+            fi
             if [[ $arguments = both* ]]; then
               python -u scripts/$script.py app ${arguments#both} </dev/null || status=1
             else

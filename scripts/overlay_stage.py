@@ -177,8 +177,10 @@ class Page(stand_ins.Twitch):
         is_done = threading.Event()
 
         def run():
-            while not is_done.wait(2):
-                self.repeat()
+            # Until Chatterino has quit
+            with contextlib.suppress(OSError):
+                while not is_done.wait(2):
+                    self.repeat()
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
