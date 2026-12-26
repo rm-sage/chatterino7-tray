@@ -1,0 +1,58 @@
+# TEMPORARY: runs only the overlay's test, with the app of an earlier run
+name: Overlay dev
+
+on:
+  push:
+    branches: [twitch-userscript]
+    paths: [overlay-dev.txt]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, edge]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          pip install --require-hashes --only-binary :all: -r scripts/requirements.txt
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r id < overlay-dev.txt
+          gh run download "$id" -R "$GITHUB_REPOSITORY" -n app -D app
+          status=0
+          while read -r script arguments; do
+            unset OVERLAY_RED
+            if [[ $script = RED=* ]]; then
+              export OVERLAY_RED=${script#RED=}
+              echo "=== without the rule: $OVERLAY_RED"
+              sed -i 's/^ATTEMPTS = 3/ATTEMPTS = 1/' scripts/test_overlay.py
+              script=test_overlay
+            fi
+            if [[ $arguments = both* ]]; then
+              python -u scripts/$script.py app ${arguments#both} </dev/null || status=1
+            else
+              python -u scripts/$script.py app --browser ${{ matrix.browser }} $arguments </dev/null || status=1
+            fi
+          done < <(tail -n +2 overlay-dev.txt | grep .)
+          exit $status
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: screenshots-${{ matrix.browser }}
+          path: screenshots

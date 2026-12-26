@@ -174,6 +174,23 @@ jobs:
           Copy-Item bin/chatterino.exe Chatterino2/
           ..\.CI\deploy-crt.ps1 Chatterino2
 
+      # TEMPORARY
+      - name: Cold start
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          pip install --require-hashes --only-binary :all: -r build/fork/scripts/requirements.txt
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python -u build/fork/scripts/cold.py build/Chatterino2
+      - name: Collect the app
+        run: |
+          Copy-Item -Recurse build/Chatterino2 app
+          Copy-Item build/bin/chatterino.pdb app/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: app
+          path: app
+
       - name: Test close to tray
         timeout-minutes: 5
         run: python -u build/fork/scripts/test_tray.py build/Chatterino2
