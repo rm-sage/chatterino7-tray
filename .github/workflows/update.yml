@@ -312,8 +312,8 @@ jobs:
               ..
           ninja
 
-      # Every name in the filter that has a test file must have passed a test,
-      # or a suite that got lost in a merge would pass unnoticed
+      # Every name in the filter must have passed a test, or a suite that got
+      # lost in a merge would pass unnoticed
       - name: Test
         shell: bash
         working-directory: build-test
@@ -338,7 +338,7 @@ jobs:
               for pattern in "${patterns[@]}"; do
                   name=${pattern%\*}
                   name=${name%.}
-                  if [ -f "../tests/src/$name.cpp" ] && ! grep -q "^\[       OK \] $name" test.log; then
+                  if ! grep -q "^\[       OK \] $name" test.log; then
                       failed+=" no $name test passed"
                   fi
               done
