@@ -17,12 +17,14 @@ path. ?title=... keeps that title, as a page does that is still loading.
   #layout.swapped { flex-direction: row-reverse; }
   #layout.portrait { flex-direction: column; }
   #layout.portrait.swapped { flex-direction: column-reverse; }
-  main { flex: 1; min-width: 0; min-height: 0; margin-right: 340px; }
+  /* The player scrolls with the page, the chat doesn't */
+  main { flex: 1; min-width: 0; min-height: 0; margin-right: 340px; overflow-y: auto; scrollbar-width: none; }
   .swapped > main { margin: 0 0 0 340px; }
   .portrait > main, .collapsed > main { margin: 0; }
   .persistent-player { height: 60%; background: #223; }
   .video-player__container { height: 90%; }
   .channel-root__player { height: 80%; }
+  #panels { height: 3000px; }
 
   .right-column { position: relative; width: 0; height: 100%; }
   .portrait > .right-column { width: 100%; height: 300px; }
@@ -37,6 +39,8 @@ path. ?title=... keeps that title, as a page does that is still loading.
 
   #pin { position: absolute; inset: 30px 0 auto; height: 50px; background: #ddd; }
   #panel, #picker, #tab { position: absolute; inset: auto 0 0; height: 200px; background: #cdf; }
+  /* Between the points that are checked */
+  #card { position: absolute; left: 30px; top: 50px; width: 100px; height: 100px; background: #cdf; }
   #above { position: absolute; inset: 0 0 auto; height: 25px; }
   #corner, .over { position: fixed; background: #cfc; }
   #corner { left: 0; top: 0; width: 60px; height: 60px; }
@@ -54,10 +58,12 @@ path. ?title=... keeps that title, as a page does that is still loading.
     <button data-toggles="panel">Dialog in the column</button>
     <button data-toggles="picker">Emote menu</button>
     <button data-toggles="tab">Community tab</button>
+    <button data-toggles="card">User card</button>
     <button data-toggles="pin">Pin</button>
     <button data-toggles="tooltips">Tooltips</button>
     <button id="fullscreen-player">Player in fullscreen</button>
     <button id="fullscreen-page">Page in fullscreen</button>
+    <div id="panels"></div>
   </main>
   <div class="right-column">
     <div class="channel-root__right-column">
@@ -66,6 +72,7 @@ path. ?title=... keeps that title, as a page does that is still loading.
       <div id="pin" hidden>Pinned message</div>
       <div id="panel" role="dialog" hidden>Settings</div>
       <div id="picker" data-a-target="emote-picker" hidden>Emotes</div>
+      <div id="card" class="viewer-card" hidden>User</div>
       <div id="tab" hidden><div id="community-tab-content" style="height: 100%">Viewers</div></div>
     </div>
   </div>

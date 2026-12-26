@@ -3,7 +3,7 @@ name: Userscript
 on:
   push:
     branches: [tray, twitch-userscript]
-    paths: ["userscript/**", "scripts/browsers.py", ".github/workflows/userscript.yml"]
+    paths: ["userscript/**", "scripts/browsers.py", "scripts/requirements.txt", ".github/workflows/userscript.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -29,7 +29,7 @@ jobs:
           python-version: "3.13"
       - name: Install dependencies
         run: |
-          pip install selenium==4.55.0 mss==10.2.0 pytest==9.2.0
+          pip install --require-hashes --only-binary :all: -r scripts/requirements.txt
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: Check the browser helpers
         run: python -u scripts/browsers.py ${{ matrix.browser }}
@@ -64,7 +64,7 @@ jobs:
           python-version: "3.13"
       - name: Install dependencies
         run: |
-          pip install selenium==4.55.0 mss==10.2.0 pytest==9.2.0
+          pip install --require-hashes --only-binary :all: -r scripts/requirements.txt
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: Download Violentmonkey
         shell: bash

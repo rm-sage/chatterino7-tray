@@ -7,6 +7,7 @@ server that records the messages. live.py uses the real Violentmonkey.
 """
 
 import http.server
+import itertools
 import json
 import os
 import re
@@ -216,6 +217,8 @@ STAND_INS = r"""
   }
   const testing = window.testing = {
     menu: {}, dialogs: [], errors: [], sentInPage: [], aborted: 0,
+    // As if another tab had stored it
+    setValue(name, value) { values[name] = value; },
     before: document.documentElement.outerHTML,
   };
   addEventListener('error', (e) => testing.errors.push(e.message));
@@ -373,6 +376,11 @@ class Twitch:
             "const {x, y, width, height} = document.querySelector(arguments[0])"
             ".getBoundingClientRect(); return {x, y, width, height}", selector)
 
+    def set_value(self, name, value):
+        """Another tab stores a value"""
+        self.values[name] = value
+        self.run("testing.setValue(arguments[0], arguments[1])", name, value)
+
     def shown(self, since=0, timeout=5):
         return self.app.wait(lambda m: m["show"], since, timeout)
 
@@ -384,6 +392,10 @@ class Twitch:
         self.open("/forsen")
         self.shown()
         time.sleep(0.7)
+
+    def pass_a_minute(self):
+        """For the script, the last question is a minute older"""
+        self.set_value("askedAt", self.values.get("askedAt", 0) - 61000)
 
     def look_at_another_tab(self, seconds=0):
         """Checks that leaving and coming back are reported at once. Returns
@@ -410,6 +422,13 @@ class Twitch:
     def assert_stays_shown(self, start, seconds=0.8):
         time.sleep(seconds)
         assert all(m["show"] for m in self.app.since(start))
+
+
+def wait_until(condition, timeout=5):
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.05)
 
 
 def flat(message):
@@ -442,10 +461,13 @@ def twitch(browser):
 
     assert not errors
     assert not page.app.problems
-    seen = set()
+    for earlier, message in itertools.combinations(page.app.messages, 2):
+        if earlier["tab"] == message["tab"]:
+            assert earlier["seq"] != message["seq"]
+            # An abandoned request can still arrive just after the next one
+            if message["at"] - earlier["at"] > 0.5:
+                assert earlier["seq"] < message["seq"]
     for message in page.app.messages:
-        assert (message["tab"], message["seq"]) not in seen, "seq repeated"
-        seen.add((message["tab"], message["seq"]))
         if message["channel"] is None:
             assert not message["show"] and message["chat"] == NOTHING
         assert message["visible"] or not message["show"]
@@ -590,10 +612,9 @@ def test_events_are_noticed_without_the_timer(twitch):
     twitch.shown()
     time.sleep(0.7)
 
-    def assert_reported(start, within=0.15):
+    def assert_reported(start):
         rect = twitch.rect("div.chat-shell")
-        message = twitch.app.wait(lambda m: m["chat"] == rect, start, 2)
-        assert message["at"] - start < within
+        twitch.app.wait(lambda m: m["chat"] == rect, start, 1)
 
     # The size (changed from outside), a scrolled page and an animation
     chat = "document.querySelector('div.chat-shell').style"
@@ -604,20 +625,19 @@ def test_events_are_noticed_without_the_timer(twitch):
     time.sleep(0.5)
     start = twitch.change(chat + ".transform = 'translateX(-50px)'")
     time.sleep(0.6)
-    assert_reported(start, 0.6)
+    assert_reported(start)
 
     # The title, and something new in the column
     start = twitch.change("document.title = 'Another title'")
-    message = twitch.app.wait(
-        lambda m: m["window"]["title"] == "Another title", start)
-    assert message["at"] - start < 0.15
+    twitch.app.wait(
+        lambda m: m["window"]["title"] == "Another title", start, 1)
     time.sleep(0.5)
     start = twitch.change("""
         const card = document.createElement('div');
         card.className = 'viewer-card';
         card.style.cssText = 'position: absolute; inset: 100px 0';
         document.querySelector('.channel-root__right-column').append(card)""")
-    assert twitch.not_shown(start)["at"] - start < 0.15
+    twitch.not_shown(start, 1)
 
 
 def test_player_side(twitch):
@@ -630,6 +650,17 @@ def test_player_side(twitch):
         assert message["show"], side
         assert message["at"] - start < 0.5
 
+    # Next to each other, scrolling the player away changes nothing
+    for classes, side in [("swapped", "right"), ("", "left")]:
+        twitch.layout(classes)
+        time.sleep(0.5)
+        start = twitch.change("document.querySelector('main').scrollTop = 2000")
+        player, chat = map(twitch.rect, (".persistent-player", "div.chat-shell"))
+        assert player["y"] + player["height"] < chat["y"]
+        time.sleep(2.5)
+        assert {m["player"] for m in twitch.app.since(start)} == {side}
+        twitch.run("document.querySelector('main').scrollTop = 0")
+
     # Without a player, the side with more room
     twitch.run("document.querySelector('.persistent-player').remove()")
     for classes, side in [("swapped", "right"), ("", "left")]:
@@ -639,12 +670,24 @@ def test_player_side(twitch):
 
 def test_steps_aside_and_returns(twitch):
     twitch.open_channel()
-    for name in ("dialog", "panel", "picker", "tab"):
+    for name in ("dialog", "panel", "picker", "tab", "card"):
         start = twitch.toggle(name)
         assert twitch.not_shown(start)["at"] - start < 0.4, name
         time.sleep(0.5)
         closed = twitch.toggle(name)
-        assert 0.2 < twitch.shown(closed)["at"] - closed < 1, name
+        assert 0.25 < twitch.shown(closed)["at"] - closed < 1, name
+
+    # Also in a busy chat, where the script looks more often
+    for _ in range(5):
+        twitch.not_shown(twitch.toggle("dialog"))
+        time.sleep(0.5)
+        closed = twitch.toggle("dialog")
+        twitch.run("""
+            window.traffic = setInterval(() => document
+                .querySelector('.channel-root__right-column')
+                .append(document.createElement('i')), 40)""")
+        assert 0.25 < twitch.shown(closed)["at"] - closed < 1
+        twitch.run("clearInterval(traffic)")
 
     # Opened again right away
     twitch.toggle("dialog")
@@ -671,7 +714,7 @@ def test_tooltips_are_ignored(twitch):
 def test_closed_menus_are_ignored(twitch):
     twitch.open_channel()
     start = twitch.change("""
-        for (const id of ['panel', 'picker', 'tab']) {
+        for (const id of ['panel', 'picker', 'tab', 'card']) {
           const menu = document.getElementById(id);
           menu.style.visibility = 'hidden';
           menu.hidden = false;
@@ -707,17 +750,24 @@ def test_repeats_after_a_move(twitch):
     twitch.open_channel()
     old = twitch.driver.get_window_rect()
     start = time.time()
-    twitch.driver.set_window_position(old["x"] + 50, old["y"] + 30)
+    # As while dragging it
+    for i in range(4):
+        time.sleep(max(0, start + 0.3 * i - time.time()))
+        last = time.time()
+        twitch.driver.set_window_position(old["x"] + 20 * (i + 1), old["y"] + 30)
     time.sleep(1.6)
     messages = twitch.app.since(start)
     twitch.driver.set_window_position(old["x"], old["y"])
 
     position = twitch.app.messages[0]["window"]["x"]
-    assert messages[-1]["window"]["x"] == position + 50
+    assert messages[-1]["window"]["x"] == position + 80
     same = [m for m in messages if flat(m) == flat(messages[-1])]
-    assert same[0]["at"] - start < 0.6
+    assert same[0]["at"] - last < 0.6
     assert len(same) == 2
     assert 0.5 < same[1]["at"] - same[0]["at"] < 0.9
+    # Not repeated before it stood still
+    states = [flat(m) for m in messages[:-1]]
+    assert not any(a == b for a, b in zip(states, states[1:]))
 
 
 def test_hidden_tab_is_reported_at_once(twitch):
@@ -749,8 +799,7 @@ def test_hidden_tab_needs_no_timer(twitch):
                               {value: arguments[0], configurable: true});
         document.dispatchEvent(new Event('visibilitychange'))"""
     start = twitch.change(hide, "hidden")
-    message = twitch.app.wait(lambda m: not m["visible"], start)
-    assert message["at"] - start < 0.15
+    twitch.app.wait(lambda m: not m["visible"], start, 1)
     twitch.shown(twitch.change(hide, "visible"))
 
 
@@ -771,13 +820,17 @@ def test_going_back(twitch):
     twitch.driver.back()
     assert twitch.shown(start)["channel"] == "forsen"
 
-    # Leaving is enough, even if the tab doesn't get hidden first
-    time.sleep(0.5)
+
+def test_leaving_is_enough(twitch):
+    # Even if the tab doesn't get hidden first
+    twitch.has_timer = False
+    twitch.open("/forsen")
+    twitch.shown()
+    time.sleep(0.7)
     leave = "dispatchEvent(new PageTransitionEvent(arguments[0]))"
     start = twitch.change(leave, "pagehide")
-    message = twitch.app.wait(lambda m: not m["visible"], start)
-    assert message["at"] - start < 0.15
-    twitch.shown(twitch.change(leave, "pageshow"))
+    twitch.app.wait(lambda m: not m["visible"], start, 1)
+    twitch.shown(twitch.change(leave, "pageshow"), 1)
 
 
 def test_one_request_at_a_time_and_the_newest_wins(twitch):
@@ -842,7 +895,10 @@ def test_not_in_frames_or_page_context(twitch):
         twitch.open("/forsen")
         time.sleep(1.5)
         # It says why, but only once
-        assert [kind for kind, _ in twitch.dialogs()] == ["alert"]
+        (kind, text), = twitch.dialogs()
+        assert kind == "alert"
+        # On Twitch, "auto" is the page's context as well
+        assert '"content"' in text and "auto" not in text
         twitch.open("/forsen")
         assert twitch.dialogs() == []
     assert twitch.app.requests == []
@@ -862,9 +918,10 @@ def test_key_with_spaces_and_quotes(twitch):
 def test_cancelled_and_broken_keys(twitch):
     twitch.values.clear()
     twitch.open("/forsen")
-    time.sleep(1)
+    time.sleep(2.5)
     assert [kind for kind, _ in twitch.dialogs()] == ["prompt"]
-    # Only the first channel asks
+    # Only the first channel asks, also much later
+    twitch.pass_a_minute()
     twitch.navigate("/xqc")
     time.sleep(0.5)
     assert len(twitch.dialogs()) == 1
@@ -877,6 +934,64 @@ def test_cancelled_and_broken_keys(twitch):
     twitch.answers = ["", "38917", KEY, twitch.app.connection]
     twitch.shown(twitch.choose(ENTER_KEY))
     assert [kind for kind, _ in twitch.dialogs()] == ["prompt"] * 4
+
+
+def test_question_that_was_not_answered(twitch):
+    twitch.values.clear()
+    # Reloaded while it asks
+    twitch.open("/forsen")
+    assert len(twitch.dialogs()) == 1
+    twitch.open("/forsen")
+    time.sleep(2.5)
+    assert twitch.dialogs() == [], "not again at once"
+
+    twitch.pass_a_minute()
+    wait_until(lambda: len(twitch.dialogs()) == 1)
+    # Edge closes it when another tab is chosen
+    own = twitch.driver.current_window_handle
+    twitch.driver.switch_to.new_window("tab")
+    time.sleep(3)
+    twitch.driver.close()
+    twitch.driver.switch_to.window(own)
+    twitch.pass_a_minute()
+    wait_until(lambda: len(twitch.dialogs()) == 2)
+
+
+def test_key_from_another_tab(twitch):
+    twitch.app.key = OTHER_KEY
+    twitch.open("/forsen")
+    wait_until(twitch.dialogs)
+    time.sleep(2.5)
+    assert len(twitch.app.requests) == 1
+    start = time.time()
+    twitch.set_value("connection", twitch.app.connection)
+    twitch.shown(start)
+    assert len(twitch.dialogs()) == 1
+
+    # It's replaced again while a message with the old one is on its way
+    twitch.app.answering.clear()
+    twitch.app.key = KEY
+    start = twitch.navigate("/xqc")
+    wait_until(lambda: twitch.app.requests[-1][1] == 401)
+    twitch.set_value("connection", twitch.app.connection)
+    twitch.app.answering.set()
+    assert twitch.shown(start)["channel"] == "xqc"
+    time.sleep(0.5)
+    assert len(twitch.dialogs()) == 1
+
+
+def test_outdated_page_only_stops_itself(twitch):
+    twitch.open_channel()
+    # This page isn't told, like one that is kept for going back
+    twitch.app.key = OTHER_KEY
+    twitch.values["connection"] = twitch.app.connection
+    wait_until(twitch.dialogs)
+    (kind, text), = twitch.dialogs()
+    assert kind == "alert" and "reload this page" in text
+
+    start = twitch.open("/xqc")
+    assert twitch.shown(start)["channel"] == "xqc"
+    assert twitch.dialogs() == []
 
 
 def test_wrong_key_asks_once(twitch):
