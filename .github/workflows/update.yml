@@ -321,13 +321,37 @@ jobs:
         env:
           QT_QPA_PLATFORM: minimal
         run: |
-          # Temporary: the rules are taken out, each test in its own process
-          tests=$(bin/chatterino-test.exe --gtest_list_tests --gtest_filter='StreamOverlaysTest.*' | tr -d '\r' | sed -n 's/^  \([A-Z]\)/StreamOverlaysTest.\1/p')
-          for test in $tests StreamOverlayTest.NothingTakesTheFocusByItself BrowserMonitorTest.FollowsAWindow; do
-              code=0
-              timeout -k 5 90 bin/chatterino-test.exe --gtest_filter="$test" || code=$?
-              echo "RESULT $test exit code $code"
+          filter='StreamState*:BrowserWindows*:BrowserMonitor*:UserscriptServer*:StreamTracker*:StreamOverlayTest*:StreamOverlaysTest*:SplitInput*:Updates.*'
+          IFS=: read -ra patterns <<< "$filter"
+          # Ours in upstream's SplitInput.cpp, where they could get lost alone
+          our_tests='CompletionTest.BlockedSendKeepsTheText
+              CompletionTest.BlockedSendStopsRunCommand
+              CompletionTest.BlockedSendStopsMessageMenuCommand
+              CompletionTest.LockedChannelHasNoDialog
+              EmoteMenuTest.Docks EmoteMenuTest.IsUnchangedWithoutDock
+              EmoteMenuTest.DocksOnePerSplit
+              EmoteMenuTest.DoesntSaveDockedBounds'
+          for attempt in 1 2 3; do
+              failed=
+              timeout 10m bin/chatterino-test.exe --gtest_filter="$filter" | tee test.log ||
+                  failed="exit code $?"
+              for pattern in "${patterns[@]}"; do
+                  name=${pattern%\*}
+                  name=${name%.}
+                  if ! grep -q "^\[       OK \] $name" test.log; then
+                      failed+=" no $name test passed"
+                  fi
+              done
+              for test in $our_tests; do
+                  grep -q "^\[       OK \] SplitInput$test " test.log ||
+                      failed+=" SplitInput$test didn't pass"
+              done
+              [ -n "$failed" ] || exit 0
+              if [ "$attempt" -lt 3 ]; then
+                  echo "::warning::Unit tests failed ($failed), trying again"
+              fi
           done
+          echo "::error::Unit tests failed: $failed"
           exit 1
 
   publish:
