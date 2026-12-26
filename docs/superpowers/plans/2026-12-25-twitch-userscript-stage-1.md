@@ -476,6 +476,7 @@ TEST_F(StreamOverlayTest, DoesntKeepTheApplicationAlive)
 
 **Files:**
 - Create: `src/singletons/StreamOverlays.{hpp,cpp}`
+- Test: `tests/src/StreamOverlays.cpp` (add it to `tests/CMakeLists.txt` and to the test filter in `update.yml`)
 - Modify: `src/singletons/Settings.hpp` (after line 933), `src/widgets/settingspages/GeneralPage.cpp` (inside `#ifdef Q_OS_WIN`, after "Attach to any browser", 991-996), `src/Application.{hpp,cpp}`, `src/CMakeLists.txt`
 
 **Interfaces:**
@@ -506,7 +507,9 @@ The key is a plain `Setting`, not a `QStringSetting`: those are restored when th
 - [ ] **Step 1: Implement `StreamOverlays`.**
   - Window list: visible top-level windows of `firefox.exe`, `msedge.exe`, `chrome.exe`, `brave.exe`, `vivaldi.exe`, `opera.exe`, `librewolf.exe`, `waterfox.exe`; any program if `attachExtensionToAnyProcess` is on (Chromium if its window class is `Chrome_WidgetWin_1`). Close every process handle.
   - `SetWinEventHook`, out of context, for location, reorder, foreground, name, minimize, and destroy of known browser windows; a `QTimer` set to `nextDeadline()`; a 1 s timer as a fallback while an overlay is visible. Check `IsWindow` and the process id, since handles are reused.
-  - If a browser window is destroyed while a modal dialog or popup menu is open, call `minimized(id)` now and `closed(id)` from the 1 s timer once none is.
+  - The tracker deletes a view as soon as its window is gone, also when a message arrives before the destroy event. A menu or dialog of that overlay may be running then, and its event loop returns into the overlay's splits. So the factory given to the tracker returns a small `OverlayView` that passes everything on to a `StreamOverlay`. Its destructor calls `hide()` (which closes menus and dialogs) and hands the overlay to `StreamOverlays`, which deletes it from a timer once `StreamOverlay` says that windows can be deleted. `closed(id)` is called at once, and windows that are gone aren't listed.
+  - In `~StreamOverlays`, destroy the tracker first, then all overlays that still wait. `aboutToQuit` comes after all nested event loops, so that's safe.
+  - Test (`tests/src/StreamOverlays.cpp`, only the waiting overlays; no hooks, no real windows): a dialog runs with `exec()` in an overlay, the view is deleted: the dialog closes, the overlay is hidden at once and deleted only after `exec()` has returned.
   - Before every `listen`, create and save the key if it's empty.
   - Rebinding the port waits 500 ms after a change; the spin box changes it on every keystroke. Retry `listen` every 5 s while it's enabled and the port is taken.
   - Keep `ChannelPtr`s for `warmChannels()`. Set the watching channel on `show`, as `NativeMessaging.cpp` does.
