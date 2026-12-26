@@ -20,11 +20,10 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 GWL_STYLE, GWL_EXSTYLE = -16, -20
-WS_MINIMIZEBOX = 0x20000
 WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_TOPMOST = 0x80, 0x40000, 0x8
 SW_MINIMIZE, SW_RESTORE = 6, 9
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 1, 2, 4, 0x10
-VK = {"ctrl": 0x11, "shift": 0x10, "win": 0x5B, "enter": 0x0D, "escape": 0x1B,
+VK = {"ctrl": 0x11, "shift": 0x10, "win": 0x5B, "escape": 0x1B,
       "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "f11": 0x7A}
 
 EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

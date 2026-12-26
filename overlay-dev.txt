@@ -1,6 +1,7 @@
-52008468122
-measure_overlay
-test_overlay --only never_takes
-test_overlay --only drag
+52014894179
+RED=none --only page_goes_silent
 RED=focus --only never_takes
-RED=moved --only drag
+RED=side --only emote_menu_side
+RED=owner --only taskbar
+test_overlay --only picture
+test_overlay --only never_takes

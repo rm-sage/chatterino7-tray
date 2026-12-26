@@ -574,6 +574,7 @@ def test_picture_in_picture(stage):
     assert page.driver.execute_async_script(VIDEO) == ""
     time.sleep(1)
     before = set(desktop.visible_windows())
+    place = desktop.rect(overlay)
     with page.repeating():
         if stage.browser == "firefox":
             desktop.click(*(a + 300 for a in desktop.rect(page.hwnd)[:2]))
@@ -597,8 +598,7 @@ def test_picture_in_picture(stage):
                   f"style {desktop.style(hwnd):#x}, {desktop.ex_style(hwnd):#x},"
                   f" {desktop.rect(hwnd)}")
         assert stage.overlay("alpha") == overlay
-        assert near(desktop.rect(overlay), browsers.marker_rect() or
-                    desktop.rect(overlay))
+        assert desktop.rect(overlay) == place
 
     # A page that says it's in that window isn't found
     left, top, right, bottom = desktop.rect(small)
