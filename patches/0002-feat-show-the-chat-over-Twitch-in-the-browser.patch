@@ -5,33 +5,38 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/CMakeLists.txt                  |   10 +
- src/singletons/StreamTracker.cpp    |  747 ++++++++
- src/singletons/StreamTracker.hpp    |  186 ++
- src/singletons/UserscriptServer.cpp |  367 ++++
- src/singletons/UserscriptServer.hpp |   64 +
- src/singletons/WindowManager.cpp    |    2 +-
- src/util/BrowserWindows.cpp         |  233 +++
- src/util/BrowserWindows.hpp         |   79 +
- src/util/StreamState.cpp            |  220 +++
- src/util/StreamState.hpp            |   62 +
- src/widgets/StreamOverlay.cpp       |  910 ++++++++++
- src/widgets/StreamOverlay.hpp       |  110 ++
- src/widgets/dialogs/EmotePopup.cpp  |   26 +-
- src/widgets/dialogs/EmotePopup.hpp  |   13 +-
- src/widgets/helper/ChannelView.cpp  |    5 +
- src/widgets/splits/Split.cpp        |   14 +
- src/widgets/splits/Split.hpp        |    4 +
- src/widgets/splits/SplitInput.cpp   |   51 +-
- src/widgets/splits/SplitInput.hpp   |   17 +
- tests/CMakeLists.txt                |    5 +
- tests/src/BrowserWindows.cpp        |  478 +++++
- tests/src/SplitInput.cpp            |  328 ++++
- tests/src/StreamOverlay.cpp         |  893 ++++++++++
- tests/src/StreamState.cpp           |  356 ++++
- tests/src/StreamTracker.cpp         | 2496 +++++++++++++++++++++++++++
- tests/src/UserscriptServer.cpp      | 1084 ++++++++++++
- 26 files changed, 8754 insertions(+), 6 deletions(-)
+ src/CMakeLists.txt                      |   12 +
+ src/singletons/StreamTracker.cpp        |  747 +++++++
+ src/singletons/StreamTracker.hpp        |  186 ++
+ src/singletons/UserscriptServer.cpp     |  367 ++++
+ src/singletons/UserscriptServer.hpp     |   64 +
+ src/singletons/WindowManager.cpp        |    2 +-
+ src/util/BrowserWindows.cpp             |  233 +++
+ src/util/BrowserWindows.hpp             |   79 +
+ src/util/StreamState.cpp                |  220 ++
+ src/util/StreamState.hpp                |   62 +
+ src/widgets/StreamOverlay.cpp           |  782 +++++++
+ src/widgets/StreamOverlay.hpp           |  117 ++
+ src/widgets/buttons/Button.cpp          |    3 +-
+ src/widgets/dialogs/EmotePopup.cpp      |   26 +-
+ src/widgets/dialogs/EmotePopup.hpp      |   13 +-
+ src/widgets/helper/ChannelView.cpp      |   21 +
+ src/widgets/helper/ChannelView.hpp      |    1 +
+ src/widgets/helper/OverlayPlacement.cpp |  186 ++
+ src/widgets/helper/OverlayPlacement.hpp |   44 +
+ src/widgets/splits/Split.cpp            |   18 +
+ src/widgets/splits/Split.hpp            |    4 +
+ src/widgets/splits/SplitHeader.cpp      |    6 +
+ src/widgets/splits/SplitInput.cpp       |   51 +-
+ src/widgets/splits/SplitInput.hpp       |   17 +
+ tests/CMakeLists.txt                    |    5 +
+ tests/src/BrowserWindows.cpp            |  478 +++++
+ tests/src/SplitInput.cpp                |  369 ++++
+ tests/src/StreamOverlay.cpp             | 1128 ++++++++++
+ tests/src/StreamState.cpp               |  356 ++++
+ tests/src/StreamTracker.cpp             | 2496 +++++++++++++++++++++++
+ tests/src/UserscriptServer.cpp          | 1084 ++++++++++
+ 31 files changed, 9170 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamTracker.cpp
  create mode 100644 src/singletons/StreamTracker.hpp
  create mode 100644 src/singletons/UserscriptServer.cpp
@@ -42,6 +47,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 src/util/StreamState.hpp
  create mode 100644 src/widgets/StreamOverlay.cpp
  create mode 100644 src/widgets/StreamOverlay.hpp
+ create mode 100644 src/widgets/helper/OverlayPlacement.cpp
+ create mode 100644 src/widgets/helper/OverlayPlacement.hpp
  create mode 100644 tests/src/BrowserWindows.cpp
  create mode 100644 tests/src/StreamOverlay.cpp
  create mode 100644 tests/src/StreamState.cpp
@@ -49,7 +56,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 tests/src/UserscriptServer.cpp
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..0cdec8f20e9461a2166a291205f2e189ef30b262 100644
+index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..f15acbb6c4b688562a8fe692d6b421b81e7bf5eb 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -589,12 +589,16 @@ set(SOURCE_FILES
@@ -96,6 +103,15 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..0cdec8f20e9461a2166a291205f2e189
          widgets/TooltipEntryWidget.cpp
          widgets/TooltipEntryWidget.hpp
          widgets/TooltipWidget.cpp
+@@ -857,6 +867,8 @@ set(SOURCE_FILES
+         widgets/helper/NotebookTab.hpp
+         widgets/helper/OverlayInteraction.cpp
+         widgets/helper/OverlayInteraction.hpp
++        widgets/helper/OverlayPlacement.cpp
++        widgets/helper/OverlayPlacement.hpp
+         widgets/helper/RegExpItemDelegate.cpp
+         widgets/helper/RegExpItemDelegate.hpp
+         widgets/helper/ResizingTextEdit.cpp
 diff --git a/src/singletons/StreamTracker.cpp b/src/singletons/StreamTracker.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..c26895682105835a44e569ab6e86ea2eafdcae67
@@ -2117,10 +2133,10 @@ index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc
 +}  // namespace chatterino
 diff --git a/src/widgets/StreamOverlay.cpp b/src/widgets/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b4418827422
+index 0000000000000000000000000000000000000000..573b2c787e436fecc53bc44d7f1314af411641d8
 --- /dev/null
 +++ b/src/widgets/StreamOverlay.cpp
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,782 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -2138,6 +2154,7 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +#include "widgets/dialogs/UserInfoPopup.hpp"
 +#include "widgets/DraggablePopup.hpp"
 +#include "widgets/helper/ChannelView.hpp"
++#include "widgets/helper/OverlayPlacement.hpp"
 +#include "widgets/splits/PinnedMessageWidget.hpp"
 +#include "widgets/splits/Split.hpp"
 +#include "widgets/splits/SplitHeader.hpp"
@@ -2159,10 +2176,6 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +#include <optional>
 +#include <utility>
 +
-+#ifdef USEWINSDK
-+#    include <Windows.h>
-+#endif
-+
 +namespace {
 +
 +using namespace chatterino;
@@ -2173,62 +2186,6 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +// In logical pixels
 +constexpr int MENU_SIZE = 300;
 +constexpr int MIN_MENU_SIZE = 150;
-+
-+const QScreen *screenAt(QPoint physical)
-+{
-+    for (const auto *screen : QGuiApplication::screens())
-+    {
-+        const QRect rect(
-+            screen->geometry().topLeft(),
-+            (screen->size().toSizeF() * screen->devicePixelRatio()).toSize());
-+        if (rect.contains(physical))
-+        {
-+            return screen;
-+        }
-+    }
-+    return QGuiApplication::primaryScreen();
-+}
-+
-+QRect logicalRect(const QRect &physical)
-+{
-+    const auto *screen = screenAt(physical.center());
-+    return toLogical(physical, screen->geometry().topLeft(),
-+                     screen->devicePixelRatio());
-+}
-+
-+/// False in unit tests, whose windows only exist in Qt
-+bool hasNativeWindows()
-+{
-+    return QGuiApplication::platformName() == u"windows";
-+}
-+
-+/// Moves a window to a place in physical pixels, without activating it
-+void placeWindow(QWidget &window, const QRect &rect)
-+{
-+    if (!window.isVisible() || !hasNativeWindows())
-+    {
-+        window.setGeometry(logicalRect(rect));
-+        return;
-+    }
-+
-+#ifdef USEWINSDK
-+    auto *hwnd = reinterpret_cast<HWND>(window.winId());
-+    // On the way to a screen with another scaling, Windows and Qt resize the
-+    // window themselves, so it can take a second time
-+    for (int i = 0; i < 2; i++)
-+    {
-+        RECT now{};
-+        if (!GetWindowRect(hwnd, &now) ||
-+            QRect(QPoint(now.left, now.top),
-+                  QSize(now.right - now.left, now.bottom - now.top)) == rect)
-+        {
-+            return;
-+        }
-+        SetWindowPos(hwnd, nullptr, rect.x(), rect.y(), rect.width(),
-+                     rect.height(), SWP_NOACTIVATE | SWP_NOZORDER);
-+    }
-+#endif
-+}
 +
 +/// Unlike QWidget::isAncestorOf(), this also looks beyond the widget's window
 +bool belongsTo(const QWidget *widget, const QWidget *ancestor)
@@ -2251,6 +2208,13 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +        widget = widget->parentWidget();
 +    }
 +    return nullptr;
++}
++
++/// Whether a window never comes back: emote menus, tooltips and completions
++bool isTransient(const QWidget &window)
++{
++    return window.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus) ||
++           dynamic_cast<const EmotePopup *>(&window) != nullptr;
 +}
 +
 +bool hasUnsentText(const QWidget &widget)
@@ -2299,6 +2263,21 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    }
 +}
 +
++/// Leaves no keyboard focus in the window. A single clearFocus() isn't enough:
++/// the search in the input's history passes the focus on to the text box.
++void dropFocus(const QWidget &window)
++{
++    for (int i = 0; i < 5; i++)
++    {
++        auto *focused = window.focusWidget();
++        if (focused == nullptr)
++        {
++            return;
++        }
++        focused->clearFocus();
++    }
++}
++
 +/// Closes menus, and dialogs of what is disabled, like the one for the duration
 +/// of slow mode
 +void closeMenus(Split &split)
@@ -2316,7 +2295,7 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    }
 +    for (const auto *button : split.findChildren<Button *>())
 +    {
-+        // It has no parent
++        // They have no parent
 +        if (auto *menu = button->menu())
 +        {
 +            for (auto *subMenu : menu->findChildren<QMenu *>())
@@ -2341,60 +2320,9 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +                                                 Qt::CaseInsensitive) == 0;
 +}
 +
-+/// The event loop of a menu or dialog returns into the split or window that
-+/// opened it, also if it's closed already
-+bool canDelete()
-+{
-+    return QApplication::activePopupWidget() == nullptr &&
-+           QApplication::activeModalWidget() == nullptr &&
-+           QThread::currentThread()->loopLevel() <= 1;
-+}
-+
-+#ifdef USEWINSDK
-+constexpr UINT RESTACK_FLAGS = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-+
-+/// Whether nothing visible is between the two, except for windows that belong
-+/// to the lower one
-+bool isDirectlyAbove(HWND upper, HWND lower)
-+{
-+    for (auto *hwnd = GetWindow(upper, GW_HWNDNEXT); hwnd != nullptr;
-+         hwnd = GetWindow(hwnd, GW_HWNDNEXT))
-+    {
-+        if (hwnd == lower)
-+        {
-+            return true;
-+        }
-+        if (IsWindowVisible(hwnd) && GetAncestor(hwnd, GA_ROOTOWNER) != lower)
-+        {
-+            return false;
-+        }
-+    }
-+    return false;
-+}
-+
-+/// Whether the user is in the overlay or in one of its windows
-+bool isInFront(HWND overlay)
-+{
-+    return GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == overlay;
-+}
-+
-+bool isTopmost(HWND hwnd)
-+{
-+    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-+}
-+#endif
-+
 +}  // namespace
 +
 +namespace chatterino {
-+
-+QRect toLogical(const QRect &physical, QPoint origin, qreal ratio)
-+{
-+    return {
-+        origin + ((physical.topLeft() - origin).toPointF() / ratio).toPoint(),
-+        (physical.size().toSizeF() / ratio).toSize(),
-+    };
-+}
 +
 +StreamOverlay::StreamOverlay(WindowId browser)
 +    // TopMost only keeps BaseWindow from changing the order of the windows
@@ -2481,17 +2409,6 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    if (auto *split = this->currentSplit())
 +    {
 +        setBlocked(*split, true);
-+#ifdef USEWINSDK
-+        // Otherwise, Windows could activate another window of Chatterino, and
-+        // what is being typed would go to the chat there
-+        auto *browser = reinterpret_cast<HWND>(this->browser_);
-+        if (this->isVisible() && hasNativeWindows() &&
-+            isInFront(reinterpret_cast<HWND>(this->winId())) &&
-+            IsWindow(browser) && !IsIconic(browser))
-+        {
-+            SetForegroundWindow(browser);
-+        }
-+#endif
 +        this->putAway(this->entries_.front(), false);
 +    }
 +    this->QWidget::hide();
@@ -2515,60 +2432,19 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +
 +void StreamOverlay::restack()
 +{
-+#ifdef USEWINSDK
-+    auto *browser = reinterpret_cast<HWND>(this->browser_);
-+    if (!this->isVisible() || !hasNativeWindows() || !IsWindow(browser))
++    if (this->isVisible())
 +    {
-+        return;
++        stackWindows(*this, this->browser_, this->visibleMenu());
 +    }
++}
 +
-+    auto *overlay = reinterpret_cast<HWND>(this->winId());
-+    if (isTopmost(overlay) != isTopmost(browser))
-+    {
-+        SetWindowPos(overlay,
-+                     isTopmost(browser) ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0,
-+                     0, 0, RESTACK_FLAGS);
-+    }
-+
-+    if (!isDirectlyAbove(overlay, browser))
-+    {
-+        if (isInFront(overlay))
-+        {
-+            // Bring the browser along, or this would float over a third window
-+            SetWindowPos(browser, overlay, 0, 0, 0, 0,
-+                         RESTACK_FLAGS | SWP_ASYNCWINDOWPOS);
-+        }
-+        else
-+        {
-+            // Not after one of the overlay's own windows
-+            auto *above = GetWindow(browser, GW_HWNDPREV);
-+            while (above != nullptr &&
-+                   GetAncestor(above, GA_ROOTOWNER) == overlay)
-+            {
-+                above = GetWindow(above, GW_HWNDPREV);
-+            }
-+            SetWindowPos(overlay, above == nullptr ? HWND_TOP : above, 0, 0, 0,
-+                         0, RESTACK_FLAGS);
-+        }
-+    }
-+
-+    for (const auto *input :
-+         this->currentSplit()->findChildren<SplitInput *>())
-+    {
-+        auto *popup = input->emotePopup();
-+        if (popup == nullptr || !popup->isVisible())
-+        {
-+            continue;
-+        }
-+        auto *menu = reinterpret_cast<HWND>(popup->winId());
-+        if (!isDirectlyAbove(menu, overlay))
-+        {
-+            auto *above = GetWindow(overlay, GW_HWNDPREV);
-+            SetWindowPos(menu, above == nullptr ? HWND_TOP : above, 0, 0, 0, 0,
-+                         RESTACK_FLAGS);
-+        }
-+    }
-+#endif
++bool StreamOverlay::canDeleteWindows()
++{
++    // The loop level is for menus and dialogs that are closed already, but
++    // whose event loops haven't returned yet
++    return QApplication::activePopupWidget() == nullptr &&
++           QApplication::activeModalWidget() == nullptr &&
++           QThread::currentThread()->loopLevel() <= 1;
 +}
 +
 +Split *StreamOverlay::currentSplit() const
@@ -2593,18 +2469,13 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    {
 +        // Tool windows get these for every window of the application
 +        const auto isActive = QApplication::activeWindow() == this;
-+        if (std::exchange(this->isActive_, isActive) != isActive)
++        const auto wasActive = std::exchange(this->isActive_, isActive);
++        auto *split = this->currentSplit();
++        if (wasActive && !isActive && split != nullptr)
 +        {
-+            if (isActive)
-+            {
-+                this->restack();
-+            }
-+            else if (auto *split = this->currentSplit())
-+            {
-+                // As in Window::event
-+                split->unpause();
-+                split->updateLastReadMessage();
-+            }
++            // As in Window::event
++            split->unpause();
++            split->updateLastReadMessage();
 +        }
 +    }
 +    return BaseWindow::event(event);
@@ -2614,7 +2485,8 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +{
 +    // This gets every event of the application
 +    const auto type = event->type();
-+    if ((type != QEvent::Show && type != QEvent::WindowDeactivate &&
++    if ((type != QEvent::Show && type != QEvent::WindowActivate &&
++         type != QEvent::WindowDeactivate &&
 +         type != QEvent::DevicePixelRatioChange) ||
 +        !object->isWidgetType())
 +    {
@@ -2635,6 +2507,12 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    else if (type == QEvent::Show && widget != this)
 +    {
 +        this->windowShown(*widget);
++    }
++    else if (type == QEvent::WindowActivate &&
++             widget == QApplication::activeWindow())
++    {
++        // Windows raises the overlay together with each of its windows
++        this->restack();
 +    }
 +    else if (type == QEvent::WindowDeactivate)
 +    {
@@ -2697,14 +2575,8 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    {
 +        auto &old = this->entries_.front();
 +        setBlocked(*old.split, true);
++        dropFocus(*this);
 +        this->putAway(old, true);
-+    }
-+
-+    // The stack would pass the focus on, and what is being typed would go to
-+    // the other channel
-+    if (auto *focused = this->focusWidget())
-+    {
-+        focused->clearFocus();
 +    }
 +
 +    const auto it = std::ranges::find(this->entries_, channel, &Entry::channel);
@@ -2717,15 +2589,22 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +        std::rotate(this->entries_.begin(), it, it + 1);
 +    }
 +
-+    this->stack_->setCurrentWidget(this->currentSplit());
++    this->setPage(this->currentSplit());
 +    this->setWindowTitle("Chatterino - " + channel);
 +    this->dropOld();
 +}
 +
++void StreamOverlay::setPage(Split *split)
++{
++    // The stack passes the focus on, and what is being typed would go to the
++    // other channel
++    dropFocus(*this);
++    this->stack_->setCurrentWidget(split);
++    dropFocus(*this);
++}
++
 +void StreamOverlay::putAway(Entry &entry, bool isSwitching)
 +{
-+    const auto isDropping = isSwitching && canDelete();
-+
 +    closeMenus(*entry.split);
 +    // All of them, since the question about an uploaded image belongs to the
 +    // overlay itself
@@ -2737,8 +2616,12 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +        }
 +    }
 +
-+    // Maybe some are hidden already
-+    auto windows = std::exchange(entry.windows, {});
++    if (this->isVisible())
++    {
++        giveForeground(*this, isSwitching ? this->winId() : this->browser_);
++    }
++
++    std::vector<QPointer<QWidget>> windows;
 +    for (auto *widget : entry.split->findChildren<QWidget *>())
 +    {
 +        if (widget->isWindow() && widget->isVisible())
@@ -2746,65 +2629,27 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +            windows.emplace_back(widget);
 +        }
 +    }
-+
-+    const auto hasNotes = [&](const QWidget *window) {
-+        return std::ranges::any_of(windows, [&](const auto &other) {
-+            return qobject_cast<EditUserNotesDialog *>(other.data()) !=
-+                       nullptr &&
-+                   belongsTo(other, window);
-+        });
-+    };
-+    std::vector<QPointer<QWidget>> closing;
++    // Before they are hidden, since staysOpen() looks at them
++    for (const auto &window : windows)
++    {
++        if (!isTransient(*window))
++        {
++            entry.windows.push_back(window);
++        }
++    }
 +    for (const auto &window : windows)
 +    {
 +        if (!window)
 +        {
 +            continue;
 +        }
-+        // Tooltips and completions
-+        const auto isTransient =
-+            window->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus);
-+        const auto isMenu =
-+            dynamic_cast<EmotePopup *>(window.data()) != nullptr;
-+        if (isTransient || isMenu ||
-+            (isDropping && !hasUnsentText(*window) && !hasNotes(window)))
-+        {
-+            closing.push_back(window);
-+        }
-+        else
-+        {
-+            entry.windows.push_back(window);
-+        }
-+    }
-+
-+    // A copy, since hide() can be called again meanwhile
-+    const auto hiding = entry.windows;
-+    for (const auto &window : hiding)
-+    {
-+        if (window)
-+        {
-+            window->hide();
-+        }
-+    }
-+    for (const auto &window : closing)
-+    {
-+        if (!window)
-+        {
-+            continue;
-+        }
-+        if (window->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus))
-+        {
-+            window->hide();
-+        }
-+        else if (qobject_cast<DraggablePopup *>(window.data()))
-+        {
-+            // Unpinned ones aren't deleted when they're closed
-+            window->hide();
-+            window->deleteLater();
-+        }
-+        else
++        if (dynamic_cast<EmotePopup *>(window.data()) != nullptr)
 +        {
 +            window->close();
++        }
++        else
++        {
++            window->hide();
 +        }
 +    }
 +}
@@ -2841,27 +2686,56 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +
 +void StreamOverlay::dropOld()
 +{
-+    if (!canDelete())
++    if (!canDeleteWindows())
 +    {
 +        return;
 +    }
 +
 +    // From the oldest one to the one before the current one
-+    for (auto i = this->entries_.size() - 1;
-+         i > 0 && this->entries_.size() > MAX_SPLITS; i--)
++    for (auto i = this->entries_.size() - 1; i > 0; i--)
 +    {
-+        const auto &entry = this->entries_[i];
-+        const auto hasWindows =
-+            std::ranges::any_of(entry.windows, [](const auto &window) {
-+                return !window.isNull();
-+            });
-+        if (!hasWindows && !hasUnsentText(*entry.split))
++        auto &entry = this->entries_[i];
++        dropWindows(entry);
++        if (this->entries_.size() > MAX_SPLITS && entry.windows.empty() &&
++            !hasUnsentText(*entry.split))
 +        {
 +            this->discard(entry.split);
 +            this->entries_.erase(this->entries_.begin() +
 +                                 static_cast<ptrdiff_t>(i));
 +        }
 +    }
++}
++
++void StreamOverlay::dropWindows(Entry &entry)
++{
++    // An open notes dialog counts as text, also for its user card
++    const auto hasNotes = [&](const QWidget *window) {
++        return std::ranges::any_of(entry.windows, [&](const auto &other) {
++            return qobject_cast<EditUserNotesDialog *>(other.data()) !=
++                       nullptr &&
++                   belongsTo(other, window);
++        });
++    };
++    std::vector<QPointer<QWidget>> kept;
++    for (const auto &window : entry.windows)
++    {
++        if (!window)
++        {
++            continue;
++        }
++        if (hasUnsentText(*window) || hasNotes(window))
++        {
++            kept.push_back(window);
++        }
++        // Unpinned popups have no WA_DeleteOnClose. Others that have none are
++        // used again.
++        else if (window->testAttribute(Qt::WA_DeleteOnClose) ||
++                 qobject_cast<DraggablePopup *>(window.data()) != nullptr)
++        {
++            window->deleteLater();
++        }
++    }
++    entry.windows = std::move(kept);
 +}
 +
 +void StreamOverlay::discard(Split *split)
@@ -2878,7 +2752,7 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +    {
 +        return;
 +    }
-+    if (!canDelete())
++    if (!canDeleteWindows())
 +    {
 +        QTimer::singleShot(1s, this, [this, split] {
 +            this->replace(split);
@@ -2886,17 +2760,15 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +        return;
 +    }
 +
++    // This loses text in popups. lockChannel() makes it practically impossible
++    // to get here.
 +    this->putAway(*it, true);
 +    const auto text = split->getInput().getInputText();
 +    *it = this->makeEntry(it->channel);
 +    it->split->getInput().insertText(text);
 +    if (it == this->entries_.begin())
 +    {
-+        if (auto *focused = this->focusWidget())
-+        {
-+            focused->clearFocus();
-+        }
-+        this->stack_->setCurrentWidget(it->split);
++        this->setPage(it->split);
 +        this->unblock();
 +    }
 +    this->discard(split);
@@ -2906,14 +2778,8 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +{
 +    placeWindow(*this, this->placement_.chat);
 +
-+    for (const auto *input :
-+         this->currentSplit()->findChildren<SplitInput *>())
++    if (auto *menu = this->visibleMenu())
 +    {
-+        auto *menu = input->emotePopup();
-+        if (menu == nullptr || !menu->isVisible())
-+        {
-+            continue;
-+        }
 +        const auto rect = this->menuRect();
 +        if (rect.isEmpty())
 +        {
@@ -2935,6 +2801,21 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +            this->restack();
 +        }
 +    });
++}
++
++EmotePopup *StreamOverlay::visibleMenu() const
++{
++    // There's at most one, but it can belong to a reply popup
++    for (const auto *input :
++         this->currentSplit()->findChildren<SplitInput *>())
++    {
++        auto *menu = input->emotePopup();
++        if (menu != nullptr && menu->isVisible())
++        {
++            return menu;
++        }
++    }
++    return nullptr;
 +}
 +
 +QRect StreamOverlay::menuRect() const
@@ -2998,6 +2879,13 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +        return true;
 +    }
 +
++    if (!canDeleteWindows())
++    {
++        // Maybe a dialog of the popup itself runs, like the question before an
++        // image is uploaded
++        return true;
++    }
++
 +    // An emote menu that is opened from the popup deactivates it
 +    const auto hasMenu = std::ranges::any_of(
 +        popup.findChildren<SplitInput *>(), [](const SplitInput *input) {
@@ -3033,10 +2921,10 @@ index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b44
 +}  // namespace chatterino
 diff --git a/src/widgets/StreamOverlay.hpp b/src/widgets/StreamOverlay.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c1a26eb3562b178e748680cbd049e4ec9070f9a4
+index 0000000000000000000000000000000000000000..7d87f89c715a05febec391537a3e266f7fa0449c
 --- /dev/null
 +++ b/src/widgets/StreamOverlay.hpp
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,117 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -3048,7 +2936,6 @@ index 0000000000000000000000000000000000000000..c1a26eb3562b178e748680cbd049e4ec
 +#include "widgets/BaseWindow.hpp"
 +
 +#include <pajlada/signals/scoped-connection.hpp>
-+#include <QPoint>
 +#include <QPointer>
 +#include <QRect>
 +#include <QString>
@@ -3062,16 +2949,12 @@ index 0000000000000000000000000000000000000000..c1a26eb3562b178e748680cbd049e4ec
 +namespace chatterino {
 +
 +class DraggablePopup;
++class EmotePopup;
 +class Split;
-+
-+/// From physical pixels to Qt's. `origin` is the top left corner of the screen,
-+/// which is the same in both.
-+QRect toLogical(const QRect &physical, QPoint origin, qreal ratio);
 +
 +/// Shows Chatterino's chat over the chat of Twitch in a browser window.
 +///
-+/// Must not be deleted while one of its menus or dialogs is open: they run
-+/// event loops that return into its splits.
++/// To delete it, call hide(), and delete it once canDeleteWindows() is true.
 +class StreamOverlay : public BaseWindow, public OverlayView
 +{
 +    Q_OBJECT
@@ -3087,6 +2970,11 @@ index 0000000000000000000000000000000000000000..c1a26eb3562b178e748680cbd049e4ec
 +
 +    /// Puts it directly above the browser window
 +    void restack();
++
++    /// False while an event loop of a menu or dialog runs, of any window: it
++    /// returns into the split or window that opened it, even if that was closed
++    /// meanwhile
++    static bool canDeleteWindows();
 +
 +    /// Null before the first show()
 +    Split *currentSplit() const;
@@ -3116,17 +3004,24 @@ index 0000000000000000000000000000000000000000..c1a26eb3562b178e748680cbd049e4ec
 +
 +    Entry makeEntry(const QString &channel);
 +    void switchTo(const QString &channel);
-+    /// Hides or closes the windows of a split. When switching to another one,
-+    /// only those with unsent text come back.
++    /// Makes it the visible one, without the keyboard focus
++    void setPage(Split *split);
++    /// Closes menus and dialogs, and hides the other windows of a split, which
++    /// come back with it
 +    void putAway(Entry &entry, bool isSwitching);
 +    void bringBack();
++    /// Deletes what isn't needed any more: windows without unsent text of all
++    /// but the current split, and the oldest splits without any
 +    void dropOld();
++    static void dropWindows(Entry &entry);
 +    void discard(Split *split);
 +    /// For a split whose channel changed, which must never happen
 +    void replace(Split *split);
 +
 +    void place();
 +    void placeLater();
++    /// The emote menu of the current split
++    EmotePopup *visibleMenu() const;
 +    /// Where an emote menu goes, in physical pixels. Empty if there's no room.
 +    QRect menuRect() const;
 +
@@ -3147,6 +3042,20 @@ index 0000000000000000000000000000000000000000..c1a26eb3562b178e748680cbd049e4ec
 +};
 +
 +}  // namespace chatterino
+diff --git a/src/widgets/buttons/Button.cpp b/src/widgets/buttons/Button.cpp
+index f319733b35fe48c96710e1310c387d4b7b907985..e45070f6e3749e22c63707330a6920e13f7d3574 100644
+--- a/src/widgets/buttons/Button.cpp
++++ b/src/widgets/buttons/Button.cpp
+@@ -342,7 +342,8 @@ void Button::onMouseEffectTimeout()
+ 
+ void Button::showMenu()
+ {
+-    if (!this->menu_)
++    // It could have been disabled since the click
++    if (!this->menu_ || !this->isEnabled())
+     {
+         return;
+     }
 diff --git a/src/widgets/dialogs/EmotePopup.cpp b/src/widgets/dialogs/EmotePopup.cpp
 index 010221077616fb674bdf7f943189e6ccae2cd01f..9c7625d00524b75a94fda7df7a3ffbabdf27349a 100644
 --- a/src/widgets/dialogs/EmotePopup.cpp
@@ -3245,10 +3154,33 @@ index 14f955b49aef50cf4933b14273d08e40349f84e7..915b81bc930a598ac0ee7f3da99d31ec
      ChannelView *channelEmotesView_{};
      ChannelView *subEmotesView_{};
 diff --git a/src/widgets/helper/ChannelView.cpp b/src/widgets/helper/ChannelView.cpp
-index 9c80bf4808c620ea2131a96f37bcc0013691b191..912a163b4bf3aca2485bb242dd39902010725012 100644
+index 9c80bf4808c620ea2131a96f37bcc0013691b191..693d6676aa99f7b099c9a4de8d0ecd65e588d6a3 100644
 --- a/src/widgets/helper/ChannelView.cpp
 +++ b/src/widgets/helper/ChannelView.cpp
-@@ -3167,6 +3167,11 @@ void ChannelView::addCommandExecutionContextMenuItems(
+@@ -2075,6 +2075,22 @@ void ChannelView::leaveEvent(QEvent * /*event*/)
+     this->unpause(PauseReason::Mouse);
+ }
+ 
++void ChannelView::changeEvent(QEvent *event)
++{
++    if (event->type() == QEvent::EnabledChange && !this->isEnabled())
++    {
++        // A disabled widget doesn't hear of the release of a button
++        this->isLeftMouseDown_ = false;
++        this->isRightMouseDown_ = false;
++        this->isDoubleClick_ = false;
++        if (this->isScrolling_)
++        {
++            this->disableScrolling();
++        }
++    }
++    BaseWidget::changeEvent(event);
++}
++
+ bool ChannelView::event(QEvent *event)
+ {
+     if (event->type() == QEvent::Gesture)
+@@ -3167,6 +3183,11 @@ void ChannelView::addCommandExecutionContextMenuItems(
  
          cmdMenu->addAction(cmd.name, [this, layout, cmd, inputText,
                                        elementCopyText] {
@@ -3260,11 +3192,276 @@ index 9c80bf4808c620ea2131a96f37bcc0013691b191..912a163b4bf3aca2485bb242dd399020
              /* Search popups and user message history's underlyingChannels aren't of type TwitchChannel, but
               * we would still like to execute commands from them. Use their source channel instead if applicable. */
              ChannelPtr channel = this->inferChannel(*layout->getMessage());
+diff --git a/src/widgets/helper/ChannelView.hpp b/src/widgets/helper/ChannelView.hpp
+index a23b002a02a48115e61ab4688a4dad19acf2f51c..d8b0ac2c4a3b828d80a424643866b87778312a35 100644
+--- a/src/widgets/helper/ChannelView.hpp
++++ b/src/widgets/helper/ChannelView.hpp
+@@ -287,6 +287,7 @@ protected:
+     void mouseReleaseEvent(QMouseEvent *event) override;
+     void mouseDoubleClickEvent(QMouseEvent *event) override;
+ 
++    void changeEvent(QEvent *event) override;
+     void hideEvent(QHideEvent * /*event*/) override;
+     void showEvent(QShowEvent *event) override;
+ 
+diff --git a/src/widgets/helper/OverlayPlacement.cpp b/src/widgets/helper/OverlayPlacement.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda19e3451ba
+--- /dev/null
++++ b/src/widgets/helper/OverlayPlacement.cpp
+@@ -0,0 +1,186 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "widgets/helper/OverlayPlacement.hpp"
++
++#include <QGuiApplication>
++#include <QScreen>
++#include <QWidget>
++
++#ifdef USEWINSDK
++#    include <Windows.h>
++#endif
++
++namespace {
++
++/// False in unit tests, whose windows only exist in Qt
++bool hasNativeWindows()
++{
++    return QGuiApplication::platformName() == u"windows";
++}
++
++#ifdef USEWINSDK
++constexpr UINT RESTACK_FLAGS = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
++
++HWND handleOf(const QWidget &window)
++{
++    return reinterpret_cast<HWND>(window.winId());
++}
++
++/// Whether nothing visible is between the two, except for windows that belong
++/// to the lower one
++bool isDirectlyAbove(HWND upper, HWND lower)
++{
++    for (auto *hwnd = GetWindow(upper, GW_HWNDNEXT); hwnd != nullptr;
++         hwnd = GetWindow(hwnd, GW_HWNDNEXT))
++    {
++        if (hwnd == lower)
++        {
++            return true;
++        }
++        if (IsWindowVisible(hwnd) && GetAncestor(hwnd, GA_ROOTOWNER) != lower)
++        {
++            return false;
++        }
++    }
++    return false;
++}
++
++/// Whether the user is in the overlay or in one of its windows
++bool isInFront(HWND overlay)
++{
++    return GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == overlay;
++}
++
++bool isTopmost(HWND hwnd)
++{
++    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
++}
++#endif
++
++}  // namespace
++
++namespace chatterino {
++
++const QScreen *screenAt(QPoint physical)
++{
++    for (const auto *screen : QGuiApplication::screens())
++    {
++        const QRect rect(
++            screen->geometry().topLeft(),
++            (screen->size().toSizeF() * screen->devicePixelRatio()).toSize());
++        if (rect.contains(physical))
++        {
++            return screen;
++        }
++    }
++    return QGuiApplication::primaryScreen();
++}
++
++QRect toLogical(const QRect &physical, QPoint origin, qreal ratio)
++{
++    return {
++        origin + ((physical.topLeft() - origin).toPointF() / ratio).toPoint(),
++        (physical.size().toSizeF() / ratio).toSize(),
++    };
++}
++
++QRect logicalRect(const QRect &physical)
++{
++    const auto *screen = screenAt(physical.center());
++    return toLogical(physical, screen->geometry().topLeft(),
++                     screen->devicePixelRatio());
++}
++
++void placeWindow(QWidget &window, const QRect &rect)
++{
++    if (!window.isVisible() || !hasNativeWindows())
++    {
++        window.setGeometry(logicalRect(rect));
++        return;
++    }
++
++#ifdef USEWINSDK
++    auto *hwnd = handleOf(window);
++    // On the way to a screen with another scaling, Windows and Qt resize the
++    // window themselves, so it can take a second time
++    for (int i = 0; i < 2; i++)
++    {
++        RECT now{};
++        if (!GetWindowRect(hwnd, &now) ||
++            QRect(QPoint(now.left, now.top),
++                  QSize(now.right - now.left, now.bottom - now.top)) == rect)
++        {
++            return;
++        }
++        SetWindowPos(hwnd, nullptr, rect.x(), rect.y(), rect.width(),
++                     rect.height(), SWP_NOACTIVATE | SWP_NOZORDER);
++    }
++#endif
++}
++
++void stackWindows([[maybe_unused]] const QWidget &overlay,
++                  [[maybe_unused]] WindowId browser,
++                  [[maybe_unused]] const QWidget *menu)
++{
++#ifdef USEWINSDK
++    auto *lower = reinterpret_cast<HWND>(browser);
++    if (!hasNativeWindows() || !IsWindow(lower))
++    {
++        return;
++    }
++
++    auto *hwnd = handleOf(overlay);
++    if (isTopmost(hwnd) != isTopmost(lower))
++    {
++        SetWindowPos(hwnd, isTopmost(lower) ? HWND_TOPMOST : HWND_NOTOPMOST, 0,
++                     0, 0, 0, RESTACK_FLAGS);
++    }
++
++    if (!isDirectlyAbove(hwnd, lower))
++    {
++        if (isInFront(hwnd))
++        {
++            // Bring the browser along, or this would float over a third window
++            SetWindowPos(lower, hwnd, 0, 0, 0, 0,
++                         RESTACK_FLAGS | SWP_ASYNCWINDOWPOS);
++        }
++        else
++        {
++            // Not after one of the overlay's own windows
++            auto *above = GetWindow(lower, GW_HWNDPREV);
++            while (above != nullptr && GetAncestor(above, GA_ROOTOWNER) == hwnd)
++            {
++                above = GetWindow(above, GW_HWNDPREV);
++            }
++            SetWindowPos(hwnd, above == nullptr ? HWND_TOP : above, 0, 0, 0, 0,
++                         RESTACK_FLAGS);
++        }
++    }
++
++    if (menu != nullptr && !isDirectlyAbove(handleOf(*menu), hwnd))
++    {
++        auto *above = GetWindow(hwnd, GW_HWNDPREV);
++        SetWindowPos(handleOf(*menu), above == nullptr ? HWND_TOP : above, 0, 0,
++                     0, 0, RESTACK_FLAGS);
++    }
++#endif
++}
++
++void giveForeground([[maybe_unused]] const QWidget &overlay,
++                    [[maybe_unused]] WindowId target)
++{
++#ifdef USEWINSDK
++    auto *hwnd = reinterpret_cast<HWND>(target);
++    if (!hasNativeWindows() || !isInFront(handleOf(overlay)) ||
++        GetForegroundWindow() == hwnd)
++    {
++        return;
++    }
++    SetForegroundWindow(IsWindow(hwnd) && !IsIconic(hwnd) ? hwnd
++                                                          : GetShellWindow());
++#endif
++}
++
++}  // namespace chatterino
+diff --git a/src/widgets/helper/OverlayPlacement.hpp b/src/widgets/helper/OverlayPlacement.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6dbab690a58fdccb0675a309aa920f236983eb0e
+--- /dev/null
++++ b/src/widgets/helper/OverlayPlacement.hpp
+@@ -0,0 +1,44 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include "util/BrowserWindows.hpp"
++
++#include <QPoint>
++#include <QRect>
++
++class QScreen;
++class QWidget;
++
++namespace chatterino {
++
++// Position and order of a StreamOverlay and its windows. Without native
++// windows, as in unit tests, only the position is changed.
++
++const QScreen *screenAt(QPoint physical);
++
++/// From physical pixels to Qt's. `origin` is the top left corner of the screen,
++/// which is the same in both.
++QRect toLogical(const QRect &physical, QPoint origin, qreal ratio);
++/// The same for the screen that the rectangle is on
++QRect logicalRect(const QRect &physical);
++
++/// Moves a window to a place in physical pixels, without activating it
++void placeWindow(QWidget &window, const QRect &rect);
++
++/// Puts the overlay directly above the browser window, and its emote menu, if
++/// there's one, directly above the overlay
++void stackWindows(const QWidget &overlay, WindowId browser,
++                  const QWidget *menu);
++
++/// If the user is in the overlay or one of its windows, `target` gets the
++/// keyboard, or the desktop if that window is gone or minimized.
++///
++/// When the window with the keyboard is hidden, Windows picks the next one. It
++/// could be another window of Chatterino, and what is being typed would go to
++/// the chat there.
++void giveForeground(const QWidget &overlay, WindowId target);
++
++}  // namespace chatterino
 diff --git a/src/widgets/splits/Split.cpp b/src/widgets/splits/Split.cpp
-index 63c0beb26e6e10ce6525a711f99853d5a262abc8..67c39a26b14e015e3c9bfbc55441646ff1f5a31b 100644
+index 63c0beb26e6e10ce6525a711f99853d5a262abc8..5d39c8583d5c9f86ac6563deff87a9f6f7bfa37d 100644
 --- a/src/widgets/splits/Split.cpp
 +++ b/src/widgets/splits/Split.cpp
-@@ -491,6 +491,10 @@ void Split::addShortcuts()
+@@ -401,6 +401,10 @@ void Split::addShortcuts()
+         {"createClip",
+          [this](const std::vector<QString> &) -> QString {
+              // Alt+X: create clip LUL
++             if (this->input_->sendBlocked)
++             {
++                 return "";
++             }
+              auto channel = this->getSelectedChannel();
+              if (const auto type = channel->getType();
+                  type != Channel::Type::Twitch &&
+@@ -491,6 +495,10 @@ void Split::addShortcuts()
           }},
          {"runCommand",
           [this](const std::vector<QString> &arguments) -> QString {
@@ -3275,7 +3472,7 @@ index 63c0beb26e6e10ce6525a711f99853d5a262abc8..67c39a26b14e015e3c9bfbc55441646f
               if (arguments.empty())
               {
                   qCWarning(chatterinoHotkeys)
-@@ -938,6 +942,11 @@ void Split::setChannel(IndirectChannel newChannel)
+@@ -938,6 +946,11 @@ void Split::setChannel(IndirectChannel newChannel)
      getApp()->getWindows()->queueSave();
  }
  
@@ -3287,7 +3484,7 @@ index 63c0beb26e6e10ce6525a711f99853d5a262abc8..67c39a26b14e015e3c9bfbc55441646f
  void Split::updateChannelConnections()
  {
      this->usermodeChangedConnection_.disconnect();
-@@ -1032,6 +1041,11 @@ void Split::insertTextToInput(const QString &text)
+@@ -1032,6 +1045,11 @@ void Split::insertTextToInput(const QString &text)
  void Split::showChangeChannelPopup(const char *dialogTitle, bool empty,
                                     std::function<void(bool)> callback)
  {
@@ -3321,6 +3518,30 @@ index cc877d15ac457e510ced6dec11ecd6db85f099cf..38fbcad2f08bc7d17b06380a274af064
  
      bool moderationMode_{};
      bool isTopRightSplit_{};
+diff --git a/src/widgets/splits/SplitHeader.cpp b/src/widgets/splits/SplitHeader.cpp
+index 23a5e8c85aac0aade17a70a67b5f09afa7572a61..4bd8310e76707326e41e76cfcbfe060d3b3e54f2 100644
+--- a/src/widgets/splits/SplitHeader.cpp
++++ b/src/widgets/splits/SplitHeader.cpp
+@@ -794,6 +794,10 @@ std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()
+     menu->addAction(this->modeActionSetFollowers);
+ 
+     auto execCommand = [this](const QString &command) {
++        if (this->split_->getInput().sendBlocked)
++        {
++            return;
++        }
+         auto text = getApp()->getCommands()->execCommand(
+             command, this->split_->getSelectedChannel(), false);
+         this->split_->getSelectedChannel()->sendMessage(text);
+@@ -1229,6 +1233,8 @@ void SplitHeader::mousePressEvent(QMouseEvent *event)
+         case Qt::RightButton: {
+             auto *menu = this->createMainMenu().release();
+             menu->setAttribute(Qt::WA_DeleteOnClose);
++            // So that it can be found
++            menu->setParent(this, menu->windowFlags());
+             menu->popup(this->mapToGlobal(event->pos() + QPoint(0, 4)));
+         }
+         break;
 diff --git a/src/widgets/splits/SplitInput.cpp b/src/widgets/splits/SplitInput.cpp
 index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..d432be913671dd08b1525097268cefcf4b49c87a 100644
 --- a/src/widgets/splits/SplitInput.cpp
@@ -3938,7 +4159,7 @@ index 0000000000000000000000000000000000000000..246473c38505c13e62dc53020a7e6edb
 +    EXPECT_FALSE(titleBelongsTo(window, "Twitch"));
 +}
 diff --git a/tests/src/SplitInput.cpp b/tests/src/SplitInput.cpp
-index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60e11a71c4 100644
+index 3775a2ef91010b01443dbe0afc5865ad0b96d231..a9728f2698bc95f7bf02cfce7e326800bd922d37 100644
 --- a/tests/src/SplitInput.cpp
 +++ b/tests/src/SplitInput.cpp
 @@ -9,8 +9,10 @@
@@ -3952,7 +4173,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
  #include "mocks/BaseApplication.hpp"
  #include "mocks/Channel.hpp"
  #include "mocks/EmoteController.hpp"
-@@ -24,16 +26,33 @@
+@@ -24,16 +26,34 @@
  #include "singletons/Theme.hpp"
  #include "singletons/WindowManager.hpp"
  #include "Test.hpp"
@@ -3973,6 +4194,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
 +#include <QPointer>
 +#include <QShortcut>
  #include <QString>
++#include <QTimer>
  
 +#include <algorithm>
 +#include <memory>
@@ -3986,7 +4208,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
  
  using namespace chatterino;
  using ::testing::Exactly;
-@@ -117,10 +136,25 @@ public:
+@@ -117,10 +137,25 @@ public:
      mock::EmoteController emotes;
  };
  
@@ -4012,7 +4234,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
      using SplitInput::SplitInput;
  
      void undoInput()
-@@ -129,6 +163,44 @@ public:
+@@ -129,6 +164,44 @@ public:
      }
  };
  
@@ -4057,7 +4279,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
  class SplitInputCompletionTest : public ::testing::Test
  {
  public:
-@@ -137,6 +209,20 @@ public:
+@@ -137,6 +210,20 @@ public:
      TestSplitInput input{&this->split};
  };
  
@@ -4078,7 +4300,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
  class SplitInputTest
      : public ::testing::TestWithParam<std::tuple<QString, QString>>
  {
-@@ -198,6 +284,248 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
+@@ -198,6 +285,288 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
      EXPECT_TRUE(edit.toPlainText().isEmpty());
  }
  
@@ -4127,6 +4349,46 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
 +    split.getInput().sendBlocked = false;
 +    Q_EMIT(*shortcut)->activated();
 +    EXPECT_EQ(std::vector<QString>{"say hello"}, channel->sent);
++}
++
++TEST_F(SplitInputCompletionTest, BlockedSendStopsCreateClip)
++{
++    // As in SplitInputEmoteMenuTest
++    QApplication::setQuitOnLastWindowClosed(false);
++    const QKeySequence keys("Ctrl+F12");
++    this->mockApplication.hotkeys.replaceHotkey(
++        "",
++        std::make_shared<Hotkey>(HotkeyCategory::Split, keys, "createClip",
++                                 std::vector<QString>{}, "test"));
++    Split split(nullptr);
++    split.setChannel(ChannelPtr(std::make_shared<RecordingChannel>()));
++    const auto shortcuts = split.findChildren<QShortcut *>();
++    const auto shortcut =
++        std::ranges::find_if(shortcuts, [&](const QShortcut *it) {
++            return it->key() == keys;
++        });
++    ASSERT_TRUE(shortcut != shortcuts.end());
++
++    // It's not a Twitch channel, so there's an error if it gets that far
++    const auto hasError = [&] {
++        bool found = false;
++        QTimer::singleShot(0, [&] {
++            if (auto *box = QApplication::activeModalWidget())
++            {
++                found = true;
++                box->close();
++                box->deleteLater();
++            }
++        });
++        Q_EMIT(*shortcut)->activated();
++        QCoreApplication::processEvents();
++        return found;
++    };
++
++    split.getInput().sendBlocked = true;
++    EXPECT_FALSE(hasError());
++    split.getInput().sendBlocked = false;
++    EXPECT_TRUE(hasError());
 +}
 +
 +TEST_F(SplitInputCompletionTest, BlockedSendStopsMessageMenuCommand)
@@ -4329,10 +4591,10 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60
      std::tuple<QString, QString> params = this->GetParam();
 diff --git a/tests/src/StreamOverlay.cpp b/tests/src/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e223edc2d95
+index 0000000000000000000000000000000000000000..6b70e86367184231af0a0f3b3c73e0b6f56a35ff
 --- /dev/null
 +++ b/tests/src/StreamOverlay.cpp
-@@ -0,0 +1,893 @@
+@@ -0,0 +1,1128 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -4342,8 +4604,10 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +#include "controllers/accounts/AccountController.hpp"
 +#include "controllers/commands/Command.hpp"
 +#include "controllers/commands/CommandController.hpp"
++#include "controllers/hotkeys/Hotkey.hpp"
 +#include "controllers/hotkeys/HotkeyController.hpp"
 +#include "controllers/plugins/PluginController.hpp"
++#include "messages/MessageBuilder.hpp"
 +#include "mocks/BaseApplication.hpp"
 +#include "mocks/Channel.hpp"
 +#include "mocks/EmoteController.hpp"
@@ -4364,22 +4628,27 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +#include "widgets/dialogs/UserInfoPopup.hpp"
 +#include "widgets/DraggablePopup.hpp"
 +#include "widgets/helper/ChannelView.hpp"
++#include "widgets/helper/OverlayPlacement.hpp"
 +#include "widgets/splits/PinnedMessageWidget.hpp"
 +#include "widgets/splits/Split.hpp"
 +#include "widgets/splits/SplitHeader.hpp"
 +#include "widgets/splits/SplitInput.hpp"
 +
++#include <QAction>
 +#include <QApplication>
 +#include <QDialog>
 +#include <QKeyEvent>
 +#include <QMenu>
 +#include <QMessageBox>
++#include <QMouseEvent>
 +#include <QPointer>
++#include <QShortcut>
 +#include <QString>
 +#include <QTextEdit>
 +#include <QTimer>
 +#include <QWindow>
 +
++#include <algorithm>
 +#include <functional>
 +#include <map>
 +#include <memory>
@@ -4391,6 +4660,19 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +
 +namespace {
 +
++class RecordingChannel : public mock::MockChannel
++{
++public:
++    using MockChannel::MockChannel;
++
++    void sendMessage(const QString &message) override
++    {
++        this->sent.push_back(message);
++    }
++
++    std::vector<QString> sent;
++};
++
 +class MockTwitch : public mock::MockTwitchIrcServer
 +{
 +public:
@@ -4399,7 +4681,7 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +        auto &channel = this->channels[name];
 +        if (!channel)
 +        {
-+            channel = std::make_shared<mock::MockChannel>(name);
++            channel = std::make_shared<RecordingChannel>(name);
 +        }
 +        return channel;
 +    }
@@ -4601,6 +4883,30 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    }
 +}
 +
++void sendMouse(QWidget *widget, QEvent::Type type, Qt::MouseButton button,
++               QPointF pos = {})
++{
++    QMouseEvent event(type, pos, widget->mapToGlobal(pos),
++                      type == QEvent::MouseMove ? Qt::NoButton : button, button,
++                      Qt::NoModifier);
++    QApplication::sendEvent(widget, &event);
++}
++
++/// Buttons open their menus with a delay
++void waitForMenu()
++{
++    QEventLoop loop;
++    QTimer::singleShot(200, &loop, &QEventLoop::quit);
++    loop.exec();
++}
++
++void activate(QWidget &window)
++{
++    window.activateWindow();
++    processEvents();
++    ASSERT_EQ(&window, QApplication::activeWindow());
++}
++
 +void openEmoteMenu(Split *split)
 +{
 +    (split->getInput().*&TestSplitInput::openEmotePopup)();
@@ -4745,6 +5051,11 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    auto *header = split->findChild<SplitHeader *>();
 +    auto *card = new UserInfoPopup(false, split);
 +    card->show();
++    // Like SearchPopup
++    auto *popup = new ReplyPopup(split);
++    auto *popupView = new ChannelView(popup, split);
++    popupView->setChannel(split->getChannel());
++    popup->show();
 +    auto *text = textBox(split);
 +    text->setFocus();
 +    ASSERT_EQ(text, this->overlay->focusWidget());
@@ -4754,6 +5065,7 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +        EXPECT_EQ(!blocked, header->isEnabled());
 +        EXPECT_EQ(!blocked, split->getPinnedBanner()->isEnabled());
 +        EXPECT_EQ(!blocked, card->isEnabled());
++        EXPECT_EQ(!blocked, popupView->isEnabled());
 +        for (const auto *view : split->findChildren<ChannelView *>())
 +        {
 +            EXPECT_EQ(!blocked, view->isEnabled());
@@ -4858,6 +5170,111 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    EXPECT_EQ(QDialog::Rejected, dialog.exec());
 +}
 +
++TEST_F(StreamOverlayTest, BlockingClosesTheMenuOfARightClick)
++{
++    auto *split = this->show("a");
++    auto *header = split->findChild<SplitHeader *>();
++    const auto openMenu = [&] {
++        sendMouse(header, QEvent::MouseButtonPress, Qt::RightButton);
++        return QPointer<QWidget>(QApplication::activePopupWidget());
++    };
++
++    auto menu = openMenu();
++    ASSERT_FALSE(menu.isNull());
++    this->overlay->block();
++    EXPECT_EQ(nullptr, QApplication::activePopupWidget());
++    processEvents();
++    EXPECT_TRUE(menu.isNull());
++
++    this->show("a");
++    menu = openMenu();
++    ASSERT_FALSE(menu.isNull());
++    this->show("b");
++    EXPECT_EQ(nullptr, QApplication::activePopupWidget());
++    processEvents();
++    EXPECT_TRUE(menu.isNull());
++}
++
++TEST_F(StreamOverlayTest, NoRoomModesWhileBlocked)
++{
++    auto *split = this->show("a");
++    Button *button = nullptr;
++    QAction *action = nullptr;
++    for (auto *it : split->findChild<SplitHeader *>()->findChildren<Button *>())
++    {
++        if (it->menu() == nullptr)
++        {
++            continue;
++        }
++        for (auto *itsAction : it->menu()->actions())
++        {
++            if (itsAction->text() == "Subscriber only")
++            {
++                button = it;
++                action = itsAction;
++            }
++        }
++    }
++    ASSERT_NE(nullptr, button);
++    // As for a moderator
++    button->setEnabled(true);
++    const auto &sent = dynamic_cast<const RecordingChannel &>(
++                           *this->mockApplication.twitch.channels["a"])
++                           .sent;
++
++    // The menu would open after the call
++    sendMouse(button, QEvent::MouseButtonPress, Qt::LeftButton);
++    this->overlay->block();
++    waitForMenu();
++    EXPECT_FALSE(button->menu()->isVisible());
++    action->trigger();
++    EXPECT_TRUE(sent.empty());
++
++    this->show("a");
++    sendMouse(button, QEvent::MouseButtonPress, Qt::LeftButton);
++    this->show("b");
++    waitForMenu();
++    EXPECT_FALSE(button->menu()->isVisible());
++    action->trigger();
++    EXPECT_TRUE(sent.empty());
++
++    this->show("a");
++    sendMouse(button, QEvent::MouseButtonPress, Qt::LeftButton);
++    waitForMenu();
++    EXPECT_TRUE(button->menu()->isVisible());
++    action->trigger();
++    EXPECT_EQ(1U, sent.size());
++    button->menu()->close();
++}
++
++TEST_F(StreamOverlayTest, BlockingEndsTheSelection)
++{
++    auto *split = this->show("a");
++    split->getChannel()->addMessage(makeSystemMessage("some message"),
++                                    MessageContext::Repost);
++    processEvents();
++
++    // While the button is held. The first message is found above the top, too.
++    auto &view = split->getChannelView();
++    sendMouse(&view, QEvent::MouseButtonPress, Qt::LeftButton, {1, -1});
++    this->overlay->block();
++    this->show("a");
++    sendMouse(&view, QEvent::MouseMove, Qt::LeftButton, {300, -1});
++    EXPECT_FALSE(view.hasSelection());
++
++    sendMouse(&view, QEvent::MouseButtonPress, Qt::LeftButton, {1, -1});
++    sendMouse(&view, QEvent::MouseMove, Qt::LeftButton, {300, -1});
++    EXPECT_TRUE(view.hasSelection());
++}
++
++TEST_F(StreamOverlayTest, TheChannelCantBeChanged)
++{
++    auto *split = this->show("a");
++    const auto windows = split->findChildren<BaseWindow *>().size();
++    split->changeChannel();
++    EXPECT_EQ(windows, split->findChildren<BaseWindow *>().size());
++}
++
 +TEST_F(StreamOverlayTest, HidingClosesDialogs)
 +{
 +    // SplitInput asks this before it uploads an image
@@ -4888,10 +5305,16 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    ASSERT_FALSE(card.isNull());
 +    EXPECT_FALSE(card->isVisible());
 +
-+    this->show("a");
-+    this->show("b");
++    // Also if the user doesn't go back
++    this->show("c");
 +    processEvents();
 +    EXPECT_TRUE(card.isNull());
++    for (const auto *channel : {"d", "e", "f"})
++    {
++        this->show(channel);
++    }
++    EXPECT_EQ((QStringList{"f", "e", "d", "c", "b"}),
++              this->overlay->channels());
 +}
 +
 +TEST_F(StreamOverlayTest, FocusDoesntFollowToAnotherChannel)
@@ -4910,6 +5333,47 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    EXPECT_EQ(nullptr, this->overlay->focusWidget());
 +    this->show("a");
 +    EXPECT_EQ(nullptr, this->overlay->focusWidget());
++}
++
++TEST_F(StreamOverlayTest, FocusDoesntFollowFromTheHistorySearch)
++{
++    const QKeySequence keys("Ctrl+F12");
++    this->mockApplication.hotkeys.replaceHotkey(
++        "", std::make_shared<Hotkey>(
++                HotkeyCategory::SplitInput, keys, "incremental-search-history",
++                std::vector<QString>{"backward", "loop"}, "test"));
++    auto *split = this->show("a");
++    // Only the active window has focus events
++    activate(*this->overlay);
++    const auto shortcuts = split->findChildren<QShortcut *>();
++    const auto shortcut =
++        std::ranges::find_if(shortcuts, [&](const QShortcut *it) {
++            return it->key() == keys;
++        });
++    ASSERT_TRUE(shortcut != shortcuts.end());
++    Q_EMIT(*shortcut)->activated();
++    ASSERT_TRUE(split->getInput().isInHistorySearch());
++    ASSERT_NE(nullptr, QApplication::focusWidget());
++    ASSERT_NE(textBox(split), QApplication::focusWidget());
++
++    this->show("b");
++    EXPECT_EQ(nullptr, this->overlay->focusWidget());
++    EXPECT_EQ(nullptr, QApplication::focusWidget());
++    processEvents();
++    EXPECT_EQ(nullptr, QApplication::focusWidget());
++}
++
++TEST_F(StreamOverlayTest, UnpausesWhenAnotherWindowIsActive)
++{
++    auto &view = this->show("a")->getChannelView();
++    activate(*this->overlay);
++    view.pause(PauseReason::KeyboardModifier);
++    ASSERT_TRUE(view.paused());
++
++    QWidget other;
++    other.show();
++    activate(other);
++    EXPECT_FALSE(view.paused());
 +}
 +
 +TEST_F(StreamOverlayTest, ReplyPopupWithTextComesBack)
@@ -4996,6 +5460,27 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    ASSERT_FALSE(hidden.isNull());
 +    this->show("a");
 +    EXPECT_TRUE(hidden->isVisible());
++}
++
++TEST_F(StreamOverlayTest, UnpinnedPopupStaysDuringItsDialog)
++{
++    auto *split = this->show("a");
++    const QPointer<ReplyPopup> popup = new ReplyPopup(split, true);
++    popup->show();
++    // As in SplitInput before an image is uploaded
++    QTimer::singleShot(0, this->overlay.get(), [&] {
++        deactivate(*popup);
++        QApplication::activeModalWidget()->close();
++    });
++    {
++        QMessageBox question(popup);
++        question.exec();
++        ASSERT_FALSE(popup.isNull());
++    }
++    EXPECT_TRUE(popup->isVisible());
++
++    deactivate(*popup);
++    EXPECT_TRUE(popup.isNull());
 +}
 +
 +TEST_F(StreamOverlayTest, WindowsHaveAnOwner)
@@ -5222,6 +5707,18 @@ index 0000000000000000000000000000000000000000..b418b2c130684e28fa3959586c005e22
 +    processEvents();
 +
 +    this->overlay = std::make_unique<StreamOverlay>(0);
++    this->overlay->hide();
++    this->overlay.reset();
++    processEvents();
++
++    this->overlay = std::make_unique<StreamOverlay>(0);
++    this->show("a");
++    this->overlay->block();
++    this->overlay.reset();
++    processEvents();
++
++    this->overlay = std::make_unique<StreamOverlay>(0);
++    (new ReplyPopup(this->show("a")))->show();
 +    this->overlay->hide();
 +    this->overlay.reset();
 +    processEvents();
