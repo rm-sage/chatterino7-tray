@@ -138,7 +138,7 @@ QRect dockedMenu(const QRect &chat, PlayerSide side, int wanted, const QRect &br
 
 Rules the tests pin:
 - **JSON values** (Task 8 sends exactly this): `browser` is `firefox` or `chromium`; Edge sends `chromium`. Every field is always there, except `page.screenX/screenY`, which Chromium leaves out. Without a visible chat, `chat` is all zeros, `player` is `right` and `show` is false, and the parser accepts that.
-- **Reported window size:** Firefox: `rect / dpr`. Chromium: `rect / scale`, or `frame / scale` if maximized. Only windows with the same `browser` and not minimized count. If none matches by position, the only window whose size matches and whose title belongs to the page is taken as `Title`: what a browser reports on a second monitor with other scaling wasn't measured.
+- **Reported window size:** Firefox: `rect / dpr`. Chromium: `rect / scale`, or `frame / scale` if maximized. Only windows with the same `browser` and not minimized count. If none matches by position, the only window whose size matches and whose title belongs to the page is taken as `Title`: what a browser reports on a second monitor with other scaling wasn't measured. If the only position match doesn't have the page's title while another window has its size and title, it's `Ambiguous`.
 - **`chatOnScreen`:** Firefox: `(pageScreen + chat) * dpr`. Chromium: the one entry of `pages` whose size is within 4 px of `page * dpr`, plus `chat * dpr`; none or several give `nullopt`. `nullopt` as well if the result isn't inside `frame` with 4 px of slack.
 - **`titleBelongsTo`:** starts with the page title; an empty page title never belongs.
 - **`dockedMenu`:** same top and height as the chat for left/right, same left and width for above/below; `wanted` limited to the space up to the edge of `browserFrame`; touches the chat, never overlaps it.
@@ -339,7 +339,7 @@ public:
 
 Rules, each with a test. "Showable" means the message has `visible` and `show`.
 1. **Order:** a `seq` not above the tab's last one changes nothing, and returns whether that tab is shown now.
-2. **Which window:** a tab without one gets a `Position` or `Title` match; otherwise the foreground window, if `focused` and it's in the list; otherwise nothing. A tab with one keeps it until a different window matches in two messages in a row. The first of those neither shows nor moves anything (hiding still works). When the tab changes window, the old window's view is hidden at once if it still shows that tab.
+2. **Which window:** a tab without one gets a `Position` or `Title` match; otherwise the foreground window, if `focused` and it's in the list; otherwise nothing. If it's a `Position` match and the window's title doesn't belong to the tab, that first message shows nothing: it's shown at the second such message in a row, or at once when the window's title changes to one that belongs to it. A tab with one keeps it until a different window matches in two messages in a row. The first of those neither shows nor moves anything (hiding still works). When the tab changes window, the old window's view is hidden at once if it still shows that tab.
 3. **Which tab:** a window shows one tab. A different showable tab takes over if the window's title belongs to it, or doesn't belong to the current tab.
 4. **Hiding:** a message that isn't showable hides the overlay only if it comes from the tab that is shown.
 5. **Title change:**
@@ -371,6 +371,8 @@ TEST(StreamTracker, KnownTabTakesOverOnTitleChange)
 TEST(StreamTracker, HiddenTabCantHideAnotherOne)
 TEST(StreamTracker, SilentPageDisappears)           // shown at 5.9 s, hidden at 6 s
 TEST(StreamTracker, WakesFromSleep)                 // clock jumps 8 h: hidden, next message shows it
+TEST(StreamTracker, PositionWithAnotherTitleWaits)
+// first message shows nothing; the second does, or titleChanged to the tab's title
 TEST(StreamTracker, KeepsItsWindowDuringADrag)      // one odd match doesn't switch, two do
 TEST(StreamTracker, TypingInChatterinoKeepsIt)      // focused false, foreground is another window
 TEST(StreamTracker, AmbiguousUsesTheFocusedWindow)  // and nothing if not focused
