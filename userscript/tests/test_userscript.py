@@ -742,6 +742,17 @@ def test_hidden_tab_needs_no_timer(twitch):
     _, start = twitch.look_at_another_tab()
     twitch.shown(start)
 
+    # In Edge, something else gives it away as well, so here is the event alone
+    time.sleep(0.7)
+    hide = """
+        Object.defineProperty(document, 'visibilityState',
+                              {value: arguments[0], configurable: true});
+        document.dispatchEvent(new Event('visibilitychange'))"""
+    start = twitch.change(hide, "hidden")
+    message = twitch.app.wait(lambda m: not m["visible"], start)
+    assert message["at"] - start < 0.15
+    twitch.shown(twitch.change(hide, "visible"))
+
 
 def test_going_back(twitch):
     twitch.open_channel()
