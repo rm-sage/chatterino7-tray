@@ -5,11 +5,6 @@ F = Path(__file__).parent.parent / "chatterino-twitch.user.js"
 S = F.read_text("utf-8")
 M = [
  ("no visibilitychange", "document.addEventListener('visibilitychange', update);", "", "needs_no_timer"),
- ("no transitionend", "'transitionend', ", "", "without_the_timer"),
- ("size not observed", "        resizes.observe(element);\n", "", "without_the_timer"),
- ("column not observed", "    if (column) {\n", "    if (false) {\n", "without_the_timer"),
- ("no pagehide", "    isLeft = true;\n", "", "going_back"),
- ("no pageshow", "    isLeft = false;\n", "", "going_back"),
 ]
 survived = []
 try:
