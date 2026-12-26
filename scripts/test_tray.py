@@ -26,7 +26,6 @@ WM_CONTEXTMENU = 0x007B
 QT_TRAY_MESSAGE = 0x8000 + 101  # MYWM_NOTIFYICON in qwindowssystemtrayicon.cpp
 NIN_SELECT = 0x0400
 SW_MAXIMIZE = 3
-VK_UP, VK_RETURN = 0x26, 0x0D
 
 EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.PostMessageW.argtypes = [
@@ -128,6 +127,15 @@ class App:
         return next((hwnd for hwnd, _, title, _ in windows(self.process.pid)
                      if title == "QTrayIconMessageWindow"), None)
 
+    def menu(self):
+        def is_menu(hwnd):
+            name = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(wintypes.HWND(hwnd), name, 256)
+            return "Popup" in name.value
+
+        return next((hwnd for hwnd, visible, _, _ in windows(self.process.pid)
+                     if visible and is_menu(hwnd)), None)
+
     def running(self):
         return self.process.poll() is None
 
@@ -145,11 +153,16 @@ class App:
     def quit_from_tray(self):
         user32.PostMessageW(self.tray(), QT_TRAY_MESSAGE, (200 << 16) | 200,
                             WM_CONTEXTMENU)
-        time.sleep(1)
-        for key in (VK_UP, VK_RETURN):
-            user32.keybd_event(key, 0, 0, 0)
-            user32.keybd_event(key, 0, 2, 0)
+        menu = wait_for("the tray icon's menu opens", self.menu)
+        time.sleep(0.5)
+        # Its last entry. Not with keys, those may go to another program.
+        rect = wintypes.RECT()
+        user32.GetWindowRect(wintypes.HWND(menu), ctypes.byref(rect))
+        user32.SetCursorPos((rect.left + rect.right) // 2,
+                            rect.bottom - (rect.bottom - rect.top) // 5)
+        for flag in (2, 4):
             time.sleep(0.2)
+            user32.mouse_event(flag, 0, 0, 0, 0)
         self.assert_exits()
 
     def assert_restored(self):

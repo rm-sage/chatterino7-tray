@@ -156,6 +156,12 @@ def drag(start, moves, interval):
         user32.mouse_event(4, 0, 0, 0, 0)
 
 
+def show_windows_while_dragging():
+    """Not only their outline, which is what Windows Server does. Until the
+    user signs out."""
+    assert user32.SystemParametersInfoW(0x25, True, None, 0)
+
+
 def press(*keys):
     """Keys together, such as "ctrl", "a" """
     codes = [VK.get(key) or ord(key.upper()) for key in keys]

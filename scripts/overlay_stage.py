@@ -194,10 +194,11 @@ class Page(stand_ins.Twitch):
 class Stage:
     """Chatterino and a browser"""
 
-    def __init__(self, browser, directory, name):
+    def __init__(self, browser, directory, name, scale):
         self.browser = browser
         self.directory = directory
         self.name = name
+        self.scale = scale
         self.app = None
         self.driver = None
         self.pages = []

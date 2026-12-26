@@ -70,7 +70,9 @@ def test_no_taskbar_icon(stage):
 
         menu = stage.open_menu(overlay)
         assert not desktop.in_taskbar(menu)
-        stage.open_menu(overlay)
+        desktop.press("ctrl", "e")
+        wait_for("the emote menu closes",
+                 lambda: not stage.window("Emotes in"), 5)
 
         card = stage.open_user_card(overlay)
         stage.shot("user-card")
@@ -148,10 +150,10 @@ def test_with_the_real_userscript(stage):
 
     stage.quit()
     time.sleep(3)
-    stage.app.start()
     start = time.monotonic()
-    stage.wait_shown("alpha")
-    print(f"  back {time.monotonic() - start:.1f} s after App.start()")
+    stage.app.start()
+    stage.wait_shown("alpha", 5)
+    print(f"  back {time.monotonic() - start:.1f} s after the start")
     desktop.move(stage.app.main, 1290, 560)
     assert page.run("return window.isSamePage")
     stage.assert_covers(page, "after the restart")
@@ -261,7 +263,9 @@ def test_click_brings_the_browser_along(stage):
             order = [hwnd for hwnd in desktop.visible_windows()
                      if hwnd in (overlay, page.hwnd, other)]
             stage.shot("after-the-click")
-            assert order == [overlay, page.hwnd, other]
+            names = {overlay: "chat", page.hwnd: "browser", other: "other"}
+            order = [names[hwnd] for hwnd in order]
+            assert order == ["chat", "browser", "other"], order
 
 
 def touches(menu, overlay, player):
@@ -294,14 +298,17 @@ def test_emote_menu_side(stage):
 
         # The last tab has the emojis
         x, y = desktop.rect(menu)[:2]
-        desktop.click(x + 60, y + 20)
+        scale = stage.scale
+        desktop.click(x + 60 * scale, y + 20 * scale)
         desktop.press("ctrl", "9")
         time.sleep(1)
         stage.shot("emojis")
-        desktop.click(x + 40, y + 150)
+        desktop.click(x + 27 * scale, y + 155 * scale)
         time.sleep(0.5)
         assert desktop.window_at(*desktop.center(desktop.rect(menu))) == menu
-        assert stage.input_text(overlay) not in ("", "nothing")
+        text = stage.input_text(overlay)
+        print("  picked", ascii(text))
+        assert text not in ("", "nothing")
 
 
 def test_emote_menu_in_a_narrow_window(stage):
@@ -379,16 +386,20 @@ def test_two_tabs_closed_quickly(stage):
             driver.switch_to.new_window("tab")
             pages.append(stage.open(channel, has_script=True))
             stage.wait_shown(channel)
-        for page in reversed(pages):
-            page.select()
-            time.sleep(pause)
-            driver.close()
-        driver.switch_to.window(first)
-        time.sleep(1)
-        with desktop.Watcher(lambda: tuple(stage.channels())) as watcher:
-            time.sleep(3)
-        print(f"  pause {pause}: {watcher.log}")
-        assert [value for _, value in watcher.log] == [()]
+        with desktop.Watcher(lambda: (desktop.title(pages[0].hwnd),
+                                      stage.channels())) as watcher:
+            for page in reversed(pages):
+                page.select()
+                time.sleep(pause)
+                driver.close()
+            driver.switch_to.window(first)
+            time.sleep(4)
+        wrong = watcher.spans(lambda value: any(
+            not value[0].startswith(channel) for channel in value[1]))
+        print(f"  pause {pause}: over another tab for "
+              f"{[round(span, 2) for span in wrong]} s")
+        assert max(wrong, default=0) < 1
+        assert watcher.log[-1][1][1] == []
 
 
 def test_first_message_with_a_wrong_position(stage):
@@ -418,6 +429,7 @@ def test_first_message_with_a_wrong_position(stage):
 def test_drag(stage):
     page, overlay = stage.begin(has_script=True)
     left, top, right, _ = desktop.frame(page.hwnd)
+    desktop.show_windows_while_dragging()
     # An empty part of the tab bar
     start = (right - 260, top + 18)
     path = [(start[0] + int(300 * math.sin(i / 25)),
@@ -454,6 +466,7 @@ def test_maximize_and_snap(stage):
     for name, keys in (("maximized", ("win", "up")),
                        ("restored", ("win", "down")),
                        ("left half", ("win", "left")),
+                       ("restored again", ("win", "right")),
                        ("right half", ("win", "right"))):
         before = desktop.frame(page.hwnd)
         with desktop.Watcher(look) as watcher:
@@ -634,7 +647,7 @@ def run(test, browser, directory, scale):
     for attempt in range(1, ATTEMPTS + 1):
         print(f"{name}, attempt {attempt}", flush=True)
         start = time.monotonic()
-        stage = Stage(browser, directory, name)
+        stage = Stage(browser, directory, name, scale / 100)
         try:
             test(stage)
             print(f"  passed after {time.monotonic() - start:.0f} s")
