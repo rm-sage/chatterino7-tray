@@ -332,6 +332,20 @@ def test_emote_menu_in_a_narrow_window(stage):
         assert touches(menu, overlay, player)
 
 
+def test_other_layouts(stage):
+    page, _ = stage.begin(has_script=True)
+    page.layout("portrait")
+    time.sleep(1)
+    stage.assert_covers(page, "portrait")
+    for classes in ("collapsed", "hidden-column"):
+        page.layout(classes)
+        stage.wait_hidden(2)
+        page.layout("")
+        stage.wait_shown("alpha")
+        time.sleep(0.5)
+        stage.assert_covers(page, "after " + classes)
+
+
 def test_restart(stage):
     page, _ = stage.begin()
     stage.quit()
@@ -454,7 +468,8 @@ def test_drag(stage):
     longest = max(wrong, default=0)
     print(f"  {len(places)} places; behind by {errors[len(errors) // 2]} px "
           f"(median), {errors[-1]} px (most), for up to "
-          f"{longest * 1000:.0f} ms; CPU time {used:.2f} s")
+          f"{longest * 1000:.0f} ms; {len(wrong)} times, "
+          f"{sum(wrong) * 1000:.0f} ms in all; CPU time {used:.2f} s")
     assert stage.overlay("alpha") == overlay
     stage.assert_covers(page, "after dragging")
 

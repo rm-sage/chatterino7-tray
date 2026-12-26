@@ -247,8 +247,7 @@ class Stage:
         return [(hwnd, desktop.title(hwnd)[len(prefix):])
                 for hwnd in desktop.visible_windows()
                 if desktop.process(hwnd) == self.app.process.pid
-                and desktop.title(hwnd).startswith(prefix)
-                and desktop.ex_style(hwnd) & desktop.WS_EX_TOOLWINDOW]
+                and desktop.title(hwnd).startswith(prefix)]
 
     def channels(self):
         return [channel for _, channel in self.overlays()]
