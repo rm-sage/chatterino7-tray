@@ -59,84 +59,23 @@ def test_dialog(stage):
         stage.wait_shown("alpha")
 
 
-FAKE = """
-import ctypes, sys, time, tkinter
-user32 = ctypes.WinDLL('user32', use_last_error=True)
-user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-way, browser, other, area = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-user32.SetWindowPos.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 4 + [ctypes.c_uint]
-user32.GetForegroundWindow.restype = ctypes.c_void_p
-window = tkinter.Tk()
-window.title('Fake chat')
-window.geometry(area)
-window.attributes('-toolwindow', True)
-window.update()
-me = int(window.frame(), 16)
-def put(hwnd, after, more=0):
-    ctypes.set_last_error(0)
-    r = user32.SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x13 | more)
-    print('     ', way, 'result', r, 'error', ctypes.get_last_error(),
-          'in front', user32.GetForegroundWindow() == me, flush=True)
-def click(event):
-    pid = ctypes.c_uint()
-    user32.GetWindowThreadProcessId(ctypes.c_void_p(browser), ctypes.byref(pid))
-    if way == 'async': put(browser, me, 0x4000)
-    if way == 'sync': put(browser, me)
-    if way == 'allow':
-        print('      allowed', user32.AllowSetForegroundWindow(pid), flush=True)
-        put(browser, me, 0x4000)
-    if way == 'top':
-        put(browser, 0)
-        put(me, 0)
-    if way == 'topmost':
-        put(browser, -1)
-        put(browser, -2)
-        put(me, 0)
-    if way == 'push': put(other, browser, 0x4000)
-window.bind('<Button-1>', click)
-window.mainloop()
-"""
-
-
-def test_order(stage):
-    """What brings the browser along, from a window that's in front"""
-    import subprocess
-    import sys
+def test_answers(stage):
+    """How long Chatterino needs to answer, from its start"""
     stage.start_app()
     stage.start_browser()
     page = stage.open("alpha")
-    left, top, right, bottom = browsers.marker_rect()
-    area = (left - 500, top + 50, left + 100, bottom - 100)
-    for way in ("async", "sync", "allow", "top", "topmost", "push", "async"):
-        with test_overlay.other_window(area) as other:
-            process = subprocess.Popen([
-                sys.executable, "-c", FAKE, way, str(page.hwnd), str(other),
-                f"300x500+{left + 20}+{top + 20}"])
-            try:
-                chat = test_overlay.wait_for("fake", lambda: next(
-                    (hwnd for hwnd in desktop.visible_windows()
-                     if desktop.title(hwnd) == "Fake chat"), None))
-                time.sleep(0.5)
-                names = {chat: "chat", page.hwnd: "browser", other: "other"}
-
-                def order():
-                    return " ".join(
-                        names[hwnd] for hwnd in desktop.visible_windows()
-                        if hwnd in names)
-
-                desktop.click(left - 200, top + 200)
-                time.sleep(0.3)
-                with desktop.Watcher(order) as watcher:
-                    start = time.monotonic()
-                    desktop.click(left + 200, top + 300)
-                    time.sleep(1)
-                print(f"    {way}:", [(round(at - start, 2), value)
-                                      for at, value in watcher.log])
-            finally:
-                process.kill()
-                process.wait()
-        time.sleep(0.5)
+    page.read()
+    begin = time.monotonic()
+    times = []
+    while time.monotonic() - begin < 12:
+        start = time.monotonic()
+        page.repeat()
+        end = time.monotonic()
+        if end - start > 0.05 or len(times) < 3:
+            times.append((round(start - begin, 2), round(end - start, 3)))
+        time.sleep(0.05)
+    print("  (when, how long):", times)
 
 
-test_overlay.TESTS = [test_order]
+test_overlay.TESTS = [test_answers, test_overlay.test_page_goes_silent] * 2
 test_overlay.main()

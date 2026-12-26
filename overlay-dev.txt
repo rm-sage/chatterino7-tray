@@ -1,16 +1,6 @@
 52008468122
-RED=none --only page_goes_silent
-RED=place --only narrow_chat
-RED=place --only restart
-RED=taskbar --only taskbar
+measure_overlay
+test_overlay --only never_takes
+test_overlay --only drag
 RED=focus --only never_takes
-RED=seq --only changes_channel
-RED=silence --only page_goes_silent
-RED=title --only other_tab
-RED=title --only closed_quickly
-RED=moved --only follows
 RED=moved --only drag
-RED=stack --only other_window
-RED=along --only click_brings
-RED=menu --only emote_menu_side
-RED=off --only turning_it_off

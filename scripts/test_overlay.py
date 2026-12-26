@@ -396,6 +396,13 @@ def test_never_takes_the_focus(stage):
     time.sleep(0.5)
     assert desktop.user32.GetForegroundWindow() == page.hwnd
 
+    # Chatterino had the last click, so Windows would let it come to the front
+    with desktop.Watcher(stage.has_foreground) as watcher:
+        page.select()
+        stage.wait_shown("alpha")
+        time.sleep(1)
+    assert True not in [value for _, value in watcher.log]
+
 
 def test_two_tabs_closed_quickly(stage):
     stage.start_app()
@@ -476,6 +483,7 @@ def test_drag(stage):
           f"(median), {errors[-1]} px (most), for up to "
           f"{longest * 1000:.0f} ms; {len(wrong)} times, "
           f"{sum(wrong) * 1000:.0f} ms in all; CPU time {used:.2f} s")
+    assert errors[len(errors) // 2] <= 2
     assert stage.overlay("alpha") == overlay
     stage.assert_covers(page, "after dragging")
 
