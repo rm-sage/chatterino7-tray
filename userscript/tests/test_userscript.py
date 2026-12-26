@@ -25,6 +25,8 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 
 KEY = "not-a-real-key_not-a-real-key_not-a-real-ke"
 OTHER_KEY = KEY[::-1]
+# As an answer: Cancel, but only after more than a minute
+LATE_CANCEL = {"cancelAfter": 70000}
 SHOW_TWITCH = "Show Twitch's chat in this tab"
 SHOW_CHATTERINO = "Show Chatterino in this tab"
 ENTER_KEY = "Enter key"
@@ -237,7 +239,12 @@ STAND_INS = r"""
 
   window.prompt = (text) => {
     testing.dialogs.push(['prompt', text]);
-    return ask('GET', 'answer');
+    const answer = ask('GET', 'answer');
+    if (answer?.cancelAfter) {
+      values.askedAt -= answer.cancelAfter;
+      return null;
+    }
+    return answer;
   };
   window.alert = (text) => { testing.dialogs.push(['alert', text]); };
 
@@ -494,13 +501,15 @@ def test_header():
 
 def test_reports_the_channel(twitch):
     twitch.open("/ForSen")
-    message = twitch.shown()
+    twitch.shown()
+    window = twitch.run("""return {
+        x: screenX, y: screenY, width: outerWidth, height: outerHeight,
+        title: document.title}""")
+    # In Edge, a new tab can say at first that it's at 0
+    message = twitch.app.wait(lambda m: m["show"] and m["window"] == window)
     assert message["channel"] == "forsen"
     assert message["visible"]
     assert message["chat"] == twitch.rect("div.chat-shell")
-    assert message["window"] == twitch.run("""return {
-        x: screenX, y: screenY, width: outerWidth, height: outerHeight,
-        title: document.title}""")
     assert message["window"]["title"] == "ForSen - Twitch"
 
     is_firefox = os.environ["BROWSER"] == "firefox"
@@ -650,15 +659,20 @@ def test_player_side(twitch):
         assert message["show"], side
         assert message["at"] - start < 0.5
 
-    # Next to each other, scrolling the player away changes nothing
-    for classes, side in [("swapped", "right"), ("", "left")]:
+    # Next to each other or over the player, scrolling it away changes nothing
+    for classes, side in [("swapped", "right"), ("", "left"),
+                          ("narrow swapped", "right"), ("narrow", "left")]:
         twitch.layout(classes)
-        time.sleep(0.5)
-        start = twitch.change("document.querySelector('main').scrollTop = 2000")
-        player, chat = map(twitch.rect, (".persistent-player", "div.chat-shell"))
-        assert player["y"] + player["height"] < chat["y"]
-        time.sleep(2.5)
-        assert {m["player"] for m in twitch.app.since(start)} == {side}
+        for position in (0, 2000):
+            twitch.run("document.querySelector('main').scrollTop = arguments[0]",
+                       position)
+            time.sleep(0.7)
+            player, chat = map(twitch.rect,
+                               (".persistent-player", "div.chat-shell"))
+            assert (player["y"] + player["height"] < chat["y"]) == (position > 0)
+            message = twitch.app.messages[-1]
+            assert message["chat"] == chat
+            assert message["player"] == side, (classes, position)
         twitch.run("document.querySelector('main').scrollTop = 0")
 
     # Without a player, the side with more room
@@ -765,9 +779,9 @@ def test_repeats_after_a_move(twitch):
     assert same[0]["at"] - last < 0.6
     assert len(same) == 2
     assert 0.5 < same[1]["at"] - same[0]["at"] < 0.9
-    # Not repeated before it stood still
-    states = [flat(m) for m in messages[:-1]]
-    assert not any(a == b for a, b in zip(states, states[1:]))
+    # Only repeated after it stood still
+    assert all(b["at"] - a["at"] > 0.5 for a, b in zip(messages, messages[1:])
+               if flat(a) == flat(b))
 
 
 def test_hidden_tab_is_reported_at_once(twitch):
@@ -955,6 +969,30 @@ def test_question_that_was_not_answered(twitch):
     twitch.driver.switch_to.window(own)
     twitch.pass_a_minute()
     wait_until(lambda: len(twitch.dialogs()) == 2)
+
+    # The page is left, and shown again from the browser's history
+    twitch.run("""
+        for (const event of ['pagehide', 'pageshow']) {
+          dispatchEvent(new PageTransitionEvent(event));
+        }""")
+    time.sleep(2.5)
+    twitch.pass_a_minute()
+    wait_until(lambda: len(twitch.dialogs()) == 3)
+
+
+def test_cancel_after_a_long_time(twitch):
+    twitch.values.clear()
+    twitch.answers = [LATE_CANCEL]
+    twitch.open("/forsen")
+    time.sleep(2.5)
+    assert len(twitch.dialogs()) == 1
+
+
+def test_question_after_the_clock_was_set_back(twitch):
+    twitch.values = {"askedAt": (time.time() + 3 * 3600) * 1000}
+    twitch.open("/forsen")
+    time.sleep(1)
+    assert len(twitch.dialogs()) == 1
 
 
 def test_key_from_another_tab(twitch):

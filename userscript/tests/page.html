@@ -20,7 +20,8 @@ path. ?title=... keeps that title, as a page does that is still loading.
   /* The player scrolls with the page, the chat doesn't */
   main { flex: 1; min-width: 0; min-height: 0; margin-right: 340px; overflow-y: auto; scrollbar-width: none; }
   .swapped > main { margin: 0 0 0 340px; }
-  .portrait > main, .collapsed > main { margin: 0; }
+  /* In narrow windows, Twitch's chat lies over the player */
+  .portrait > main, .collapsed > main, .narrow > main { margin: 0; }
   .persistent-player { height: 60%; background: #223; }
   .video-player__container { height: 90%; }
   .channel-root__player { height: 80%; }

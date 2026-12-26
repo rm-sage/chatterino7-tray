@@ -224,6 +224,28 @@ def title_after_change(app, start, path, before):
           f"{named['at'] - start:.2f} s; shown after {shown['at'] - start:.2f} s")
 
 
+def side(driver, app, width, scroll):
+    """The player's side in a window of that width, scrolled or not"""
+    driver.set_window_rect(20, 20, width, 950)
+    time.sleep(2)
+    driver.execute_script("""
+        for (let e = document.querySelector('.persistent-player'); e;
+             e = e.parentElement) {
+          e.scrollTop = arguments[0];
+        }""", scroll)
+    time.sleep(1.5)
+    message = app.messages[-1]
+    inner, player, chat = driver.execute_script("""
+        return [innerWidth, ...['.persistent-player', '.right-column .chat-shell']
+            .map((selector) => {
+              const r = document.querySelector(selector).getBoundingClientRect();
+              return [r.x, r.y, r.width, r.height].map(Math.round);
+            })]""")
+    print(f"  {inner} px wide, scrolled by {scroll}: {message['player']}, "
+          f"channel={message['channel']} show={message['show']} "
+          f"player={player} chat={chat}")
+
+
 def main(name, violentmonkey):
     app = fakes.Chatterino()
     driver = install_violentmonkey(name, os.path.abspath(violentmonkey))
@@ -273,6 +295,13 @@ def main(name, violentmonkey):
         report(app, start, 12)
         look(driver)
         screenshot(f"{name}-third")
+
+        print("the player's side")
+        for width in (1600, 880, 520):
+            for scroll in (0, 2000):
+                side(driver, app, width, scroll)
+                screenshot(f"{name}-side-{width}-{scroll}")
+        side(driver, app, 1600, 0)
 
         print("chat collapsed, and expanded again")
         for _ in range(2):
