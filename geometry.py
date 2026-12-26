@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import mss
 from common import *
 HTML='''<!doctype html><title>%s</title><style>body{margin:0;background:#fff}#m{position:fixed;background:#ff00ff;top:50px;height:300px;width:200px;%s}</style><div id=m></div>
-<script>addEventListener('mousemove',e=>window.m=[e.screenX,e.screenY,e.clientX,e.clientY])</script>'''
+<script>addEventListener('mousemove',e=>window.mm=[e.screenX,e.screenY,e.clientX,e.clientY])</script>'''
 class H(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_GET(self):
@@ -12,7 +12,7 @@ class H(BaseHTTPRequestHandler):
         b=(HTML%(q.get('t',['x'])[0],q.get('s',['left'])[0]+':0')).encode()
         self.send_response(200); self.send_header('Content-Type','text/html'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
 threading.Thread(target=ThreadingHTTPServer(('127.0.0.1',38918),H).serve_forever,daemon=True).start()
-JS='''const r=document.getElementById('m').getBoundingClientRect();return {win:[screenX,screenY,outerWidth,outerHeight],inner:[innerWidth,innerHeight],dpr:devicePixelRatio,moz:[window.mozInnerScreenX,window.mozInnerScreenY],m:[r.x,r.y,r.width,r.height],mouse:window.m,avail:[screen.availLeft,screen.availTop,screen.width,screen.height]}'''
+JS='''const r=document.getElementById('m').getBoundingClientRect();return {win:[screenX,screenY,outerWidth,outerHeight],inner:[innerWidth,innerHeight],dpr:devicePixelRatio,moz:[window.mozInnerScreenX,window.mozInnerScreenY],m:[r.x,r.y,r.width,r.height],mouse:window.mm||null,avail:[screen.availLeft,screen.availTop,screen.width,screen.height]}'''
 def marker():
     with mss.mss() as s:
         i=s.grab(s.monitors[0]); W,Hh=i.size; raw=i.raw; ox,oy=s.monitors[0]['left'],s.monitors[0]['top']

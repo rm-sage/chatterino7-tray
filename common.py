@@ -27,9 +27,9 @@ def log(*a): print(*[x if isinstance(x,str) else json.dumps(x) for x in a],flush
 def firefox(prefs={}):
     from selenium import webdriver
     from selenium.webdriver.firefox.service import Service
-    o=webdriver.FirefoxOptions(); o.add_argument('-remote-allow-system-access')
+    o=webdriver.FirefoxOptions()
     for k,v in prefs.items(): o.set_preference(k,v)
-    return webdriver.Firefox(o,Service(os.environ['GECKOWEBDRIVER']+r'\geckodriver.exe'))
+    return webdriver.Firefox(o,Service(os.environ['GECKOWEBDRIVER']+r'\geckodriver.exe',service_args=['--allow-system-access']))
 def edge(args=(),prefs={}):
     from selenium import webdriver
     from selenium.webdriver.edge.service import Service
