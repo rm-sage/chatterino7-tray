@@ -1,14 +1,6 @@
 52025042943
-RED=pip --only picture
-RED=silence --only silent
-RED=listen --only real_userscript
-RED=title --only two_tabs
-RED=menu --only emote_menu_side
-RED=foreground --only never_takes
-RED=late --only new_channel_with
-RED=unsaved --only turning
-RED=raise --only click_brings
-RED=drag --only test_drag
-RED=moved --only maximize
-RED=own --only over_each_other
-RED=fallback --only window_that_stays
+lower
+test_overlay --only under_the_other
+test_overlay --only drag
+RED=own --only under_the_other
+RED=fallback --only under_the_other

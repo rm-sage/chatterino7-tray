@@ -10,7 +10,7 @@ from overlay_stage import Stage, start_irc
 import overlay_stage
 
 start_irc()
-browser = sys.argv[2] if len(sys.argv) > 2 else "firefox"
+browser = sys.argv[-1] if len(sys.argv) > 2 else "firefox"
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
     directory = Path(temp) / "app"
     shutil.copytree(sys.argv[1], directory)

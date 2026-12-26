@@ -205,18 +205,37 @@ def test_two_windows_side_by_side(stage):
 
 
 def test_two_windows_over_each_other(stage):
-    """A click on the chat of the one behind"""
     stage.start_app()
     stage.start_browser()
     stage.driver.set_window_rect(0, 0, 950, 800)
     first = stage.open("alpha")
+    stage.driver.switch_to.new_window("window")
+    click_the_covered_chat(stage, first, stage.driver)
+
+
+def test_under_the_other_browser(stage):
+    """Firefox and Edge differ in what other programs can do with them"""
+    stage.start_app()
+    stage.start_browser()
+    stage.driver.set_window_rect(0, 0, 950, 800)
+    first = stage.open("alpha")
+    other = "edge" if stage.browser == "firefox" else "firefox"
+    driver = getattr(browsers, other)()
+    try:
+        click_the_covered_chat(stage, first, driver)
+    finally:
+        driver.quit()
+
+
+def click_the_covered_chat(stage, first, driver):
+    """Opens a second page over a part of the first one's chat"""
     first.send()
     chat = stage.wait_shown("alpha")
     left, _, right, _ = desktop.rect(chat)
-    stage.driver.switch_to.new_window("window")
-    # Over the right half of the first one's chat
-    stage.driver.set_window_rect((left + right) // 2, 60, 950, 800)
-    second = stage.open("bravo")
+    driver.set_window_rect((left + right) // 2, 60, 950, 800)
+    second = Page(driver, False)
+    stage.pages.append(second)
+    second.load("bravo")
     second.send()
     other_chat = stage.wait_shown("bravo")
     names = {chat: "chat 1", first.hwnd: "browser 1",
