@@ -1,0 +1,48 @@
+name: Debug
+on:
+  push:
+    branches: [twitch-userscript]
+    paths: [".github/workflows/debug.yml"]
+permissions:
+  contents: read
+jobs:
+  edge:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          pip install selenium==4.55.0 mss==10.2.0 pytest==9.2.0
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - shell: bash
+        run: |
+          FILE=Violentmonkey-mv3-v2.50.0.zip
+          curl -fsSLO "https://github.com/violentmonkey/violentmonkey/releases/download/v2.50.0/$FILE"
+          sha256sum -c <<< "72f1de5a2edc4bc3cd3b3ca06c2b3631cdde4f06f8ed9e8b2b565bf77258b36c *$FILE"
+          python -m zipfile -e "$FILE" violentmonkey
+          python - <<'PY'
+          p = 'userscript/chatterino-twitch.user.js'
+          s = open(p, encoding='utf-8').read()
+          s = s.replace("  'use strict';\n", """  'use strict';
+          const dbg = (...a) => { document.documentElement.dataset.dbg = (document.documentElement.dataset.dbg || '') + ' | ' + a.join(' '); console.error('DBG', ...a); };
+          dbg('start', window.top === window, GM_info.injectInto, document.visibilityState);
+          window.addEventListener('error', (e) => dbg('error', e.message));
+          """, 1)
+          s = s.replace("  registerSwitch();\n  GM_reg", "  dbg('registering');\n  registerSwitch();\n  GM_reg")
+          s = s.replace("  setInterval(update, CHECK_INTERVAL);\n  update();", "  setInterval(update, CHECK_INTERVAL);\n  try { update(); dbg('updated'); } catch (e) { dbg('threw', e.stack); }")
+          s = s.replace("const answer = prompt(question);", "dbg('prompting'); const answer = prompt(question); dbg('answered', answer === null);")
+          open(p, 'w', encoding='utf-8').write(s)
+          p = 'userscript/tests/live.py'
+          s = open(p, encoding='utf-8').read()
+          s = s.replace("def explain_failure(driver, name):\n", "def explain_failure(driver, name):\n    print('DBG', driver.execute_script('return document.documentElement.dataset.dbg'))\n")
+          s = s.replace('        first, second = cards[0], cards[1]\n', "        print('DBG directory', driver.execute_script('return document.documentElement.dataset.dbg'))\n        first, second = cards[0], cards[1]\n")
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          python -u userscript/tests/live.py edge violentmonkey
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: debug
+          path: screenshots
