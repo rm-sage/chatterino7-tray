@@ -12,11 +12,18 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/util/BrowserWindows.hpp         |   74 ++
  src/util/StreamState.cpp            |  220 ++++++
  src/util/StreamState.hpp            |   62 ++
+ src/widgets/dialogs/EmotePopup.cpp  |   26 +-
+ src/widgets/dialogs/EmotePopup.hpp  |   13 +-
+ src/widgets/splits/Split.cpp        |   14 +
+ src/widgets/splits/Split.hpp        |    4 +
+ src/widgets/splits/SplitInput.cpp   |   38 +-
+ src/widgets/splits/SplitInput.hpp   |   14 +
  tests/CMakeLists.txt                |    3 +
  tests/src/BrowserWindows.cpp        |  451 +++++++++++
+ tests/src/SplitInput.cpp            |  208 +++++
  tests/src/StreamState.cpp           |  356 +++++++++
  tests/src/UserscriptServer.cpp      | 1084 +++++++++++++++++++++++++++
- 11 files changed, 2906 insertions(+)
+ 18 files changed, 3218 insertions(+), 5 deletions(-)
  create mode 100644 src/singletons/UserscriptServer.cpp
  create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
@@ -1100,6 +1107,264 @@ index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc
 +Expected<StreamState, StateError> parseStreamState(const QByteArray &json);
 +
 +}  // namespace chatterino
+diff --git a/src/widgets/dialogs/EmotePopup.cpp b/src/widgets/dialogs/EmotePopup.cpp
+index 010221077616fb674bdf7f943189e6ccae2cd01f..9c7625d00524b75a94fda7df7a3ffbabdf27349a 100644
+--- a/src/widgets/dialogs/EmotePopup.cpp
++++ b/src/widgets/dialogs/EmotePopup.cpp
+@@ -393,9 +393,11 @@ std::pair<QString, QStringList> getSearchWordAndTags(const QString &text)
+ 
+ namespace chatterino {
+ 
+-EmotePopup::EmotePopup(QWidget *parent)
+-    : BasePopup({BaseWindow::EnableCustomFrame, BaseWindow::DisableLayoutSave},
++EmotePopup::EmotePopup(QWidget *parent, std::optional<QRect> dock)
++    : BasePopup({dock ? BaseWindow::Frameless : BaseWindow::EnableCustomFrame,
++                 BaseWindow::DisableLayoutSave},
+                 parent)
++    , docked_(dock.has_value())
+     , search_(new QLineEdit())
+     , notebook_(new Notebook(this))
+ {
+@@ -407,6 +409,12 @@ EmotePopup::EmotePopup(QWidget *parent)
+         bounds.setSize(QSize{300, 500} * this->scale());
+     }
+     this->setInitialBounds(bounds, widgets::BoundsChecking::DesiredPosition);
++    if (dock)
++    {
++        this->setWindowFlag(Qt::Tool);
++        this->setAttribute(Qt::WA_QuitOnClose, false);
++        this->setDock(*dock);
++    }
+ 
+     auto *layout = new QVBoxLayout();
+     this->getLayoutContainer()->setLayout(layout);
+@@ -607,6 +615,18 @@ EmotePopup::EmotePopup(QWidget *parent)
+     this->themeChangedEvent();
+ }
+ 
++bool EmotePopup::isDocked() const
++{
++    return this->docked_;
++}
++
++void EmotePopup::setDock(QRect bounds)
++{
++    // On Windows, the initial bounds replace the geometry on the first show
++    this->setInitialBounds(bounds, widgets::BoundsChecking::Off);
++    this->setGeometry(bounds);
++}
++
+ void EmotePopup::addShortcuts()
+ {
+     HotkeyController::HotkeyMap actions{
+@@ -1257,7 +1277,7 @@ std::optional<EmotePtr> EmotePopup::findEmote(const EmoteName &name)
+ 
+ void EmotePopup::saveBounds() const
+ {
+-    if (isAppAboutToQuit())
++    if (this->docked_ || isAppAboutToQuit())
+     {
+         return;
+     }
+diff --git a/src/widgets/dialogs/EmotePopup.hpp b/src/widgets/dialogs/EmotePopup.hpp
+index 14f955b49aef50cf4933b14273d08e40349f84e7..915b81bc930a598ac0ee7f3da99d31ececdced58 100644
+--- a/src/widgets/dialogs/EmotePopup.hpp
++++ b/src/widgets/dialogs/EmotePopup.hpp
+@@ -11,6 +11,8 @@
+ #include <pajlada/signals/signal.hpp>
+ #include <QLineEdit>
+ 
++#include <optional>
++
+ namespace chatterino {
+ 
+ struct Link;
+@@ -24,7 +26,14 @@ class KickChannel;
+ class EmotePopup : public BasePopup
+ {
+ public:
+-    EmotePopup(QWidget *parent = nullptr);
++    /// @param dock Bounds (logical coordinates) of a menu without a frame that
++    ///             doesn't save them. nullopt: a normal window
++    EmotePopup(QWidget *parent = nullptr,
++               std::optional<QRect> dock = std::nullopt);
++
++    bool isDocked() const;
++    /// Moves a docked menu
++    void setDock(QRect bounds);
+ 
+     void loadChannel(ChannelPtr channel);
+ 
+@@ -38,6 +47,8 @@ protected:
+     void themeChangedEvent() override;
+ 
+ private:
++    const bool docked_;
++
+     ChannelView *globalEmotesView_{};
+     ChannelView *channelEmotesView_{};
+     ChannelView *subEmotesView_{};
+diff --git a/src/widgets/splits/Split.cpp b/src/widgets/splits/Split.cpp
+index 63c0beb26e6e10ce6525a711f99853d5a262abc8..67c39a26b14e015e3c9bfbc55441646ff1f5a31b 100644
+--- a/src/widgets/splits/Split.cpp
++++ b/src/widgets/splits/Split.cpp
+@@ -491,6 +491,10 @@ void Split::addShortcuts()
+          }},
+         {"runCommand",
+          [this](const std::vector<QString> &arguments) -> QString {
++             if (this->input_->sendBlocked)
++             {
++                 return "";
++             }
+              if (arguments.empty())
+              {
+                  qCWarning(chatterinoHotkeys)
+@@ -938,6 +942,11 @@ void Split::setChannel(IndirectChannel newChannel)
+     getApp()->getWindows()->queueSave();
+ }
+ 
++void Split::lockChannel()
++{
++    this->channelLocked_ = true;
++}
++
+ void Split::updateChannelConnections()
+ {
+     this->usermodeChangedConnection_.disconnect();
+@@ -1032,6 +1041,11 @@ void Split::insertTextToInput(const QString &text)
+ void Split::showChangeChannelPopup(const char *dialogTitle, bool empty,
+                                    std::function<void(bool)> callback)
+ {
++    if (this->channelLocked_)
++    {
++        return;
++    }
++
+     if (!this->selectChannelDialog_.isNull())
+     {
+         this->selectChannelDialog_->raise();
+diff --git a/src/widgets/splits/Split.hpp b/src/widgets/splits/Split.hpp
+index cc877d15ac457e510ced6dec11ecd6db85f099cf..38fbcad2f08bc7d17b06380a274af064e7a064be 100644
+--- a/src/widgets/splits/Split.hpp
++++ b/src/widgets/splits/Split.hpp
+@@ -63,6 +63,9 @@ public:
+     ChannelPtr getChannel() const;
+     ChannelPtr getSelectedChannel() const;
+     void setChannel(IndirectChannel newChannel);
++    /// "Change channel" does nothing from now on. Doesn't affect setChannel()
++    /// or a dialog that's already open
++    void lockChannel();
+ 
+     void setFilters(const QList<QUuid> ids);
+     QList<QUuid> getFilters() const;
+@@ -165,6 +168,7 @@ private:
+     void updateChannelConnections();
+ 
+     IndirectChannel channel_;
++    bool channelLocked_{};
+ 
+     bool moderationMode_{};
+     bool isTopRightSplit_{};
+diff --git a/src/widgets/splits/SplitInput.cpp b/src/widgets/splits/SplitInput.cpp
+index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..6391e328ef5829c7771daabf1bcb5a6e9e9c98c2 100644
+--- a/src/widgets/splits/SplitInput.cpp
++++ b/src/widgets/splits/SplitInput.cpp
+@@ -527,11 +527,38 @@ void SplitInput::updateCancelReplyButton()
+     this->ui_.cancelReplyButton->setFixedWidth(int(20 * scale));
+ }
+ 
++EmotePopup *SplitInput::emotePopup() const
++{
++    return this->emotePopup_;
++}
++
+ void SplitInput::openEmotePopup()
+ {
++    const auto &getDock = this->split_->input_->emotePopupDock;
++    const auto dock = getDock ? getDock() : std::nullopt;
++    if (this->emotePopup_)
++    {
++        const bool docked = this->emotePopup_->isDocked();
++        // A docked menu has no close button, so opening it again closes it
++        const bool toggle = dock && docked && this->emotePopup_->isVisible();
++        if (toggle || docked != dock.has_value())
++        {
++            this->emotePopup_->close();
++            this->emotePopup_.clear();
++        }
++        if (toggle)
++        {
++            return;
++        }
++    }
++    if (dock && dock->isEmpty())
++    {
++        return;
++    }
++
+     if (!this->emotePopup_)
+     {
+-        this->emotePopup_ = new EmotePopup(this);
++        this->emotePopup_ = new EmotePopup(this, dock);
+         this->emotePopup_->setAttribute(Qt::WA_DeleteOnClose);
+ 
+         // The EmotePopup is closed & destroyed when this is destroyed, meaning it's safe to ignore this connection
+@@ -556,6 +583,10 @@ void SplitInput::openEmotePopup()
+     }
+ 
+     this->emotePopup_->loadChannel(this->split_->getSelectedChannel());
++    if (dock)
++    {
++        this->emotePopup_->setDock(*dock);
++    }
+     this->emotePopup_->show();
+     this->emotePopup_->raise();
+     this->emotePopup_->activateWindow();
+@@ -563,6 +594,11 @@ void SplitInput::openEmotePopup()
+ 
+ QString SplitInput::handleSendMessage(const std::vector<QString> &arguments)
+ {
++    if (this->split_->input_->sendBlocked)
++    {
++        return "";
++    }
++
+     ChannelPtr c;
+     if (this->replyTarget_)
+     {
+diff --git a/src/widgets/splits/SplitInput.hpp b/src/widgets/splits/SplitInput.hpp
+index c36c7d3940c3d39aa05bb48183221dcec5ed3b9e..1d578430cd6330a9d06af9c51ae4b50d510a8dd7 100644
+--- a/src/widgets/splits/SplitInput.hpp
++++ b/src/widgets/splits/SplitInput.hpp
+@@ -17,7 +17,9 @@
+ #include <QVBoxLayout>
+ #include <QWidget>
+ 
++#include <functional>
+ #include <memory>
++#include <optional>
+ 
+ class QMimeData;
+ 
+@@ -99,6 +101,18 @@ public:
+     std::optional<bool> checkSpellingOverride() const;
+     void setCheckSpellingOverride(std::optional<bool> override);
+ 
++    /// May be null. The menu deletes itself when closed: don't keep the pointer
++    EmotePopup *emotePopup() const;
++
++    // Only read from the split's own input, but also apply to its reply popups
++
++    /// Sending does nothing and keeps the text
++    bool sendBlocked = false;
++
++    /// Where to dock the emote menu (logical coordinates).
++    /// nullopt: normal menu, empty rectangle: no menu
++    std::function<std::optional<QRect>()> emotePopupDock;
++
+     pajlada::Signals::Signal<const QString &> textChanged;
+     pajlada::Signals::NoArgSignal selectionChanged;
+     pajlada::Signals::NoArgSignal historySearchStateChanged;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
 index f6617429beba3eb428d650949479343c03b3c8bc..65f11e2ed997ee0840a3e476d5ec7b078b3eef85 100644
 --- a/tests/CMakeLists.txt
@@ -1571,6 +1836,264 @@ index 0000000000000000000000000000000000000000..8c6921b2dc2d274f0ae5fe6d036bf606
 +    // Not at the start
 +    EXPECT_FALSE(titleBelongsTo(window, "Twitch"));
 +}
+diff --git a/tests/src/SplitInput.cpp b/tests/src/SplitInput.cpp
+index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d0ed684a9 100644
+--- a/tests/src/SplitInput.cpp
++++ b/tests/src/SplitInput.cpp
+@@ -9,6 +9,7 @@
+ #include "controllers/commands/Command.hpp"
+ #include "controllers/commands/CommandController.hpp"
+ #include "controllers/completion/TabCompletionModel.hpp"
++#include "controllers/hotkeys/Hotkey.hpp"
+ #include "controllers/hotkeys/HotkeyController.hpp"
+ #include "controllers/plugins/PluginController.hpp"
+ #include "mocks/BaseApplication.hpp"
+@@ -24,16 +25,29 @@
+ #include "singletons/Theme.hpp"
+ #include "singletons/WindowManager.hpp"
+ #include "Test.hpp"
++#include "widgets/BaseWindow.hpp"
++#include "widgets/dialogs/EmotePopup.hpp"
+ #include "widgets/helper/ResizingTextEdit.hpp"
+ #include "widgets/Notebook.hpp"
+ #include "widgets/splits/Split.hpp"
+ 
+ #include <QApplication>
++#include <QCloseEvent>
+ #include <QCompleter>
+ #include <QDebug>
++#include <QPointer>
++#include <QShortcut>
+ #include <QString>
+ 
++#include <algorithm>
++#include <memory>
++#include <optional>
+ #include <tuple>
++#include <vector>
++
++#ifdef Q_OS_WIN
++#    include <Windows.h>
++#endif
+ 
+ using namespace chatterino;
+ using ::testing::Exactly;
+@@ -120,7 +134,9 @@ public:
+ class TestSplitInput : public SplitInput
+ {
+ public:
++    using SplitInput::handleSendMessage;
+     using SplitInput::insertCompletionText;
++    using SplitInput::openEmotePopup;
+     using SplitInput::SplitInput;
+ 
+     void undoInput()
+@@ -129,6 +145,44 @@ public:
+     }
+ };
+ 
++class RecordingChannel : public Channel
++{
++public:
++    RecordingChannel()
++        : Channel("recording", Channel::Type::Misc)
++    {
++    }
++
++    void sendMessage(const QString &message) override
++    {
++        this->sent.push_back(message);
++    }
++
++    std::vector<QString> sent;
++};
++
++class TestEmotePopup : public EmotePopup
++{
++public:
++    using EmotePopup::EmotePopup;
++
++    /// Shows and closes the menu as far as its bounds are concerned
++    void showAndClose()
++    {
++#ifdef Q_OS_WIN
++        // The tests' platform has no native windows, so this message, which
++        // makes the bounds known, never comes
++        MSG msg{};
++        msg.message = WM_SHOWWINDOW;
++        msg.wParam = TRUE;
++        qintptr result = 0;
++        this->nativeEvent("windows_generic_MSG", &msg, &result);
++#endif
++        QCloseEvent event;
++        this->closeEvent(&event);
++    }
++};
++
+ class SplitInputCompletionTest : public ::testing::Test
+ {
+ public:
+@@ -198,6 +252,160 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
+     EXPECT_TRUE(edit.toPlainText().isEmpty());
+ }
+ 
++// `input` isn't the split's own, like the one in a reply popup
++TEST_F(SplitInputCompletionTest, BlockedSendKeepsTheText)
++{
++    auto channel = std::make_shared<RecordingChannel>();
++    this->split.setChannel(ChannelPtr(channel));
++    this->input.insertText("hello");
++
++    this->split.getInput().sendBlocked = true;
++    EXPECT_EQ("", this->input.handleSendMessage({}));
++    EXPECT_EQ("hello", this->input.getInputText());
++    EXPECT_TRUE(channel->sent.empty());
++
++    this->split.getInput().sendBlocked = false;
++    EXPECT_EQ("", this->input.handleSendMessage({}));
++    EXPECT_EQ("", this->input.getInputText());
++    EXPECT_EQ(std::vector<QString>{"hello"}, channel->sent);
++}
++
++TEST_F(SplitInputCompletionTest, BlockedSendStopsRunCommand)
++{
++    const QKeySequence keys("Ctrl+F12");
++    this->mockApplication.hotkeys.replaceHotkey(
++        "", std::make_shared<Hotkey>(
++                HotkeyCategory::Split, keys, "runCommand",
++                std::vector<QString>{"say {input.text}"}, "test"));
++    // Shortcuts are made in the constructor
++    Split split(nullptr);
++    auto channel = std::make_shared<RecordingChannel>();
++    split.setChannel(ChannelPtr(channel));
++    split.getInput().insertText("hello");
++
++    const auto shortcuts = split.findChildren<QShortcut *>();
++    const auto shortcut =
++        std::ranges::find_if(shortcuts, [&](const QShortcut *it) {
++            return it->key() == keys;
++        });
++    ASSERT_TRUE(shortcut != shortcuts.end());
++
++    split.getInput().sendBlocked = true;
++    Q_EMIT(*shortcut)->activated();
++    EXPECT_TRUE(channel->sent.empty());
++
++    split.getInput().sendBlocked = false;
++    Q_EMIT(*shortcut)->activated();
++    EXPECT_EQ(std::vector<QString>{"say hello"}, channel->sent);
++}
++
++TEST_F(SplitInputCompletionTest, LockedChannelHasNoDialog)
++{
++    // Closing the last window would end the event loops of later tests
++    QApplication::setQuitOnLastWindowClosed(false);
++    // SelectChannelDialog has no Q_OBJECT, so it can't be searched for
++    auto windows = [](const Split &split) {
++        return split.findChildren<BaseWindow *>().size();
++    };
++
++    const auto before = windows(this->split);
++    this->split.lockChannel();
++    this->split.changeChannel();
++    EXPECT_EQ(before, windows(this->split));
++
++    Split unlocked(nullptr);
++    const auto unlockedBefore = windows(unlocked);
++    unlocked.changeChannel();
++    EXPECT_EQ(unlockedBefore + 1, windows(unlocked));
++}
++
++TEST_F(SplitInputCompletionTest, EmoteMenuDocks)
++{
++    QApplication::setQuitOnLastWindowClosed(false);
++    const QRect bounds(20, 30, 500, 600);
++    std::optional<QRect> dock;
++    this->split.getInput().emotePopupDock = [&] {
++        return dock;
++    };
++
++    // An empty rectangle: no menu
++    dock = QRect();
++    this->input.openEmotePopup();
++    EXPECT_EQ(nullptr, this->input.emotePopup());
++
++    dock = bounds;
++    this->input.openEmotePopup();
++    const QPointer<EmotePopup> docked = this->input.emotePopup();
++    ASSERT_FALSE(docked.isNull());
++    EXPECT_TRUE(docked->isDocked());
++    EXPECT_TRUE(docked->isVisible());
++    EXPECT_EQ(bounds, docked->geometry());
++    EXPECT_EQ(Qt::Tool, docked->windowType());
++    EXPECT_TRUE(docked->windowFlags().testFlag(Qt::FramelessWindowHint));
++    EXPECT_FALSE(docked->testAttribute(Qt::WA_QuitOnClose));
++
++    // Hidden, not closed: the same menu comes back at the new place
++    docked->hide();
++    dock = bounds.translated(5, 5);
++    this->input.openEmotePopup();
++    EXPECT_EQ(docked.data(), this->input.emotePopup());
++    EXPECT_TRUE(docked->isVisible());
++    EXPECT_EQ(*dock, docked->geometry());
++
++    // It has no close button
++    this->input.openEmotePopup();
++    EXPECT_FALSE(docked->isVisible());
++    EXPECT_EQ(nullptr, this->input.emotePopup());
++
++    // A menu of the other kind is replaced
++    this->input.openEmotePopup();
++    const QPointer<EmotePopup> second = this->input.emotePopup();
++    ASSERT_FALSE(second.isNull());
++    dock = std::nullopt;
++    this->input.openEmotePopup();
++    EXPECT_FALSE(second->isVisible());
++    const QPointer<EmotePopup> normal = this->input.emotePopup();
++    ASSERT_FALSE(normal.isNull());
++    EXPECT_FALSE(normal->isDocked());
++    EXPECT_TRUE(normal->isVisible());
++
++    dock = bounds;
++    this->input.openEmotePopup();
++    EXPECT_FALSE(normal->isVisible());
++    ASSERT_NE(nullptr, this->input.emotePopup());
++    EXPECT_TRUE(this->input.emotePopup()->isDocked());
++}
++
++TEST_F(SplitInputCompletionTest, EmoteMenuWithoutDockIsUnchanged)
++{
++    QApplication::setQuitOnLastWindowClosed(false);
++    this->input.openEmotePopup();
++    const QPointer<EmotePopup> menu = this->input.emotePopup();
++    ASSERT_FALSE(menu.isNull());
++    EXPECT_FALSE(menu->isDocked());
++    EXPECT_EQ(Qt::Dialog, menu->windowType());
++    EXPECT_FALSE(menu->windowFlags().testFlag(Qt::FramelessWindowHint));
++
++    // Opening it again doesn't close it
++    this->input.openEmotePopup();
++    EXPECT_EQ(menu.data(), this->input.emotePopup());
++    EXPECT_TRUE(menu->isVisible());
++}
++
++TEST_F(SplitInputCompletionTest, DockedEmoteMenuDoesntSaveItsBounds)
++{
++    auto &windows = this->mockApplication.windowManager;
++    const auto before = windows.emotePopupBounds();
++
++    TestEmotePopup docked(nullptr, QRect(20, 30, 500, 600));
++    docked.showAndClose();
++    EXPECT_EQ(before, windows.emotePopupBounds());
++
++    TestEmotePopup normal;
++    normal.showAndClose();
++    EXPECT_NE(before, windows.emotePopupBounds());
++}
++
+ TEST_P(SplitInputTest, Reply)
+ {
+     std::tuple<QString, QString> params = this->GetParam();
 diff --git a/tests/src/StreamState.cpp b/tests/src/StreamState.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fcde7d0c51
