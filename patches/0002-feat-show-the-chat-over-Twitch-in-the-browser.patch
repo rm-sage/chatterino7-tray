@@ -9,20 +9,20 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/Application.hpp                       |    2 +
  src/CMakeLists.txt                        |   16 +
  src/singletons/Settings.hpp               |    8 +
- src/singletons/StreamOverlays.cpp         |  474 ++++
- src/singletons/StreamOverlays.hpp         |  109 +
+ src/singletons/StreamOverlays.cpp         |  527 +++++
+ src/singletons/StreamOverlays.hpp         |  121 +
  src/singletons/StreamTracker.cpp          |  747 ++++++
  src/singletons/StreamTracker.hpp          |  186 ++
  src/singletons/UserscriptServer.cpp       |  367 +++
  src/singletons/UserscriptServer.hpp       |   64 +
  src/singletons/WindowManager.cpp          |    2 +-
- src/util/BrowserMonitor.cpp               |  522 +++++
- src/util/BrowserMonitor.hpp               |   94 +
+ src/util/BrowserMonitor.cpp               |  535 +++++
+ src/util/BrowserMonitor.hpp               |   99 +
  src/util/BrowserWindows.cpp               |  233 ++
  src/util/BrowserWindows.hpp               |   79 +
  src/util/StreamState.cpp                  |  220 ++
  src/util/StreamState.hpp                  |   62 +
- src/widgets/StreamOverlay.cpp             |  782 +++++++
+ src/widgets/StreamOverlay.cpp             |  788 +++++++
  src/widgets/StreamOverlay.hpp             |  117 +
  src/widgets/buttons/Button.cpp            |    3 +-
  src/widgets/dialogs/EmotePopup.cpp        |   26 +-
@@ -31,23 +31,23 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/helper/ChannelView.hpp        |    1 +
  src/widgets/helper/OverlayPlacement.cpp   |  186 ++
  src/widgets/helper/OverlayPlacement.hpp   |   44 +
- src/widgets/settingspages/GeneralPage.cpp |   47 +
+ src/widgets/settingspages/GeneralPage.cpp |   61 +
  src/widgets/splits/Split.cpp              |   18 +
  src/widgets/splits/Split.hpp              |    4 +
  src/widgets/splits/SplitHeader.cpp        |    7 +
  src/widgets/splits/SplitInput.cpp         |   51 +-
  src/widgets/splits/SplitInput.hpp         |   17 +
  tests/CMakeLists.txt                      |    8 +
- tests/src/BrowserMonitor.cpp              |  212 ++
+ tests/src/BrowserMonitor.cpp              |  272 +++
  tests/src/BrowserWindows.cpp              |  478 ++++
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 +++++++++
  tests/src/StreamOverlayApplication.hpp    |  170 ++
- tests/src/StreamOverlays.cpp              |  617 +++++
+ tests/src/StreamOverlays.cpp              |  730 ++++++
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 11316 insertions(+), 7 deletions(-)
+ 42 files changed, 11592 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -74,7 +74,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 tests/src/UserscriptServer.cpp
 
 diff --git a/src/Application.cpp b/src/Application.cpp
-index 570901aed2242a9c03a72b099564b3777ac99a3c..ecff6b7d7dd752131985f437099bce76ccfd8160 100644
+index 570901aed2242a9c03a72b099564b3777ac99a3c..542bad9a56bd2f8266a318b40a285461c5d206d8 100644
 --- a/src/Application.cpp
 +++ b/src/Application.cpp
 @@ -60,6 +60,7 @@
@@ -104,7 +104,7 @@ index 570901aed2242a9c03a72b099564b3777ac99a3c..ecff6b7d7dd752131985f437099bce76
      this->windows->save();
  
 +    // Its windows aren't among those of the WindowManager
-+    this->streamOverlays.reset();
++    StreamOverlays::quit(std::move(this->streamOverlays));
      this->windows->closeAll();
  }
  
@@ -210,10 +210,10 @@ index 02da2e7cf90e43150d1e111fc711c68af7874ed3..f6cffe58da678b3f691464c9735619fb
          "/misc/extension/customManifestPath",
 diff --git a/src/singletons/StreamOverlays.cpp b/src/singletons/StreamOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d24e107ceb
+index 0000000000000000000000000000000000000000..909cc5e4f7273c0ccee5860207901055ee43a9ad
 --- /dev/null
 +++ b/src/singletons/StreamOverlays.cpp
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,527 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -232,6 +232,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +#include <QByteArray>
 +#include <QGuiApplication>
 +#include <QPointer>
++#include <QScopedValueRollback>
 +
 +#include <algorithm>
 +#include <chrono>
@@ -245,9 +246,9 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +
 +/// The settings page changes the port with every key press
 +constexpr auto PORT_DELAY = 500ms;
-+constexpr auto RETRY_LISTEN = 5s;
 +constexpr auto CHECK_INTERVAL = 1s;
-+constexpr auto RETRY_DELETE = 100ms;
++/// For what has to wait until other calls or event loops have ended
++constexpr auto RETRY_BUSY = 100ms;
 +
 +// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 +StreamOverlays *INSTANCE = nullptr;
@@ -298,12 +299,15 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +
 +    void show(const Placement &placement) override
 +    {
++        if (this->owner_.isQuitting_)
++        {
++            return;
++        }
 +        // Another call can replace the placement
 +        const auto channel = placement.channel;
 +        this->overlay_->show(placement);
 +        // Not if it was hidden meanwhile, and not when it only moved
-+        if (this->isShown() &&
-+            std::exchange(this->watchedChannel_, channel) != channel)
++        if (this->isShown())
 +        {
 +            watchChannel(channel);
 +        }
@@ -371,7 +375,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +        this->settingConnections_, false);
 +    getSettings()->userscriptPort.connect(
 +        [this] {
-+            if (this->server_)
++            if (!this->listenTimer_.isActive())
 +            {
 +                this->listenTimer_.start(PORT_DELAY);
 +            }
@@ -383,11 +387,26 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +
 +StreamOverlays::~StreamOverlays()
 +{
-+    INSTANCE = nullptr;
-+    this->settingConnections_.clear();
-+    this->stop();
-+    // The application quits, so all event loops have ended
++    this->shutDown();
++    // It's still there if this was busy at the first shutDown()
++    this->tracker_.reset();
 +    this->retired_.clear();
++}
++
++void StreamOverlays::quit(std::unique_ptr<StreamOverlays> overlays)
++{
++    if (!overlays)
++    {
++        return;
++    }
++    overlays->shutDown();
++    // Qt tells that the application quits before it ends the event loops of
++    // dialogs, and when the user logs off, at any moment. The dialogs are on
++    // the stack, but belong to the overlays.
++    if (overlays->busy_ == 0 && StreamOverlay::canDeleteWindows())
++    {
++        std::ignore = overlays.release();
++    }
 +}
 +
 +StreamOverlays *StreamOverlays::instance()
@@ -403,6 +422,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +QString StreamOverlays::connectionKey()
 +{
 +    const auto &key = getSettings()->userscriptKey;
++    getSettings()->userscriptEnabled.setValue(true);
 +    if (key.getValue().isEmpty())
 +    {
 +        this->renewKey();
@@ -415,11 +435,6 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +    const auto key = generateUserscriptKey();
 +    getSettings()->userscriptKey.setValue(QString::fromLatin1(key));
 +    // Or a crash would bring back the old one
-+    std::ignore = getSettings()->requestSave();
-+    if (this->server_)
-+    {
-+        this->server_->setKey(key);
-+    }
 +}
 +
 +std::vector<BrowserWindow> StreamOverlays::browserWindows()
@@ -436,8 +451,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +void StreamOverlays::applySettings()
 +{
 +    const bool isEnabled = getSettings()->userscriptEnabled;
-+    // During a call, nothing may be deleted. afterCall() comes back to it.
-+    if (this->callDepth_ > 0 || isEnabled == (this->server_ != nullptr))
++    if (isEnabled == (this->server_ != nullptr))
 +    {
 +        return;
 +    }
@@ -455,7 +469,8 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +{
 +    this->tracker_ = std::make_unique<StreamTracker>(
 +        [this] {
-+            return this->browserWindows();
++            return this->isQuitting_ ? std::vector<BrowserWindow>()
++                                     : this->browserWindows();
 +        },
 +        &BrowserMonitor::foreground,
 +        [this](WindowId id) {
@@ -501,8 +516,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +    this->server_ = std::make_unique<UserscriptServer>(
 +        QByteArray(), [this](const StreamState &state) {
 +            bool isAttached = false;
-+            // The setting can already be off, but wait for a call to end
-+            if (getSettings()->userscriptEnabled)
++            // The setting can already be off, but wait for another call
 +            {
 +                this->call([&](auto &tracker, auto now) {
 +                    isAttached = tracker.handle(state, now);
@@ -515,16 +529,51 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +
 +void StreamOverlays::stop()
 +{
-+    this->listenTimer_.stop();
-+    this->tickTimer_.stop();
-+    this->checkTimer_.stop();
++    const QScopedValueRollback guard(this->busy_, this->busy_ + 1);
++    this->stopTimers();
 +    this->server_.reset();
 +    this->monitor_.reset();
 +    // This hides all overlays. It's already null during that, so nothing can
 +    // call it anymore.
 +    this->tracker_.reset();
 +    this->warmChannels_.clear();
-+    this->setStatus("Off");
++}
++
++void StreamOverlays::stopTimers()
++{
++    this->applyTimer_.stop();
++    this->listenTimer_.stop();
++    this->tickTimer_.stop();
++    this->checkTimer_.stop();
++}
++
++void StreamOverlays::shutDown()
++{
++    if (std::exchange(this->isQuitting_, true))
++    {
++        return;
++    }
++    INSTANCE = nullptr;
++    this->settingConnections_.clear();
++    if (this->busy_ == 0)
++    {
++        this->stop();
++    }
++    else
++    {
++        this->stopTimers();
++        this->server_.reset();
++        if (this->monitor_)
++        {
++            this->monitor_->stop();
++        }
++        this->forEachOverlay([](auto &overlay) {
++            overlay.hide();
++        });
++        this->warmChannels_.clear();
++        this->setStatus("Off");
++    }
++    this->deleteTimer_.stop();
 +}
 +
 +void StreamOverlays::listen()
@@ -532,7 +581,6 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +    const auto port = wantedPort();
 +    if (this->server_->port() != port)
 +    {
-+        if (getSettings()->userscriptKey.getValue().isEmpty())
 +        {
 +            this->renewKey();
 +        }
@@ -541,7 +589,6 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +
 +        if (!this->server_->listen(port))
 +        {
-+            this->listenTimer_.start(RETRY_LISTEN);
 +            this->setStatus(
 +                QString("Port %1 is used by another program").arg(port));
 +            return;
@@ -563,15 +610,19 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +    const std::function<void(StreamTracker &,
 +                             StreamTracker::Clock::time_point)> &function)
 +{
-+    if (!this->tracker_)
++    if (!this->tracker_ || this->isQuitting_)
 +    {
 +        return;
 +    }
-+    this->callDepth_++;
-+    function(*this->tracker_, StreamTracker::Clock::now());
-+    this->callDepth_--;
++    {
++        const QScopedValueRollback guard(this->busy_, this->busy_ + 1);
++        function(*this->tracker_, StreamTracker::Clock::now());
++    }
 +    // Also after a call inside of another one, which can take long
-+    this->afterCall();
++    if (!this->isQuitting_)
++    {
++        this->afterCall();
++    }
 +}
 +
 +void StreamOverlays::afterCall()
@@ -579,7 +630,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +    const auto now = StreamTracker::Clock::now();
 +    if (const auto deadline = this->tracker_->nextDeadline())
 +    {
-+        this->tickTimer_.start(
++        this->tickTimer_.setInterval(
 +            *deadline <= now
 +                ? 0ms
 +                : std::chrono::ceil<std::chrono::milliseconds>(*deadline -
@@ -590,11 +641,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +        this->tickTimer_.stop();
 +    }
 +
-+    if (!this->isAnyShown())
-+    {
-+        this->checkTimer_.stop();
-+    }
-+    else if (!this->checkTimer_.isActive())
++    if (!this->checkTimer_.isActive())
 +    {
 +        this->checkTimer_.start();
 +    }
@@ -608,20 +655,13 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +                             : it->second;
 +    }
 +    // Leaves the others when this returns
-+    this->warmChannels_.swap(channels);
-+
-+    if (this->callDepth_ == 0 && !getSettings()->userscriptEnabled)
-+    {
-+        this->applyTimer_.start(0);
-+    }
++    this->warmChannels_.merge(channels);
 +}
 +
 +void StreamOverlays::checkShown()
 +{
 +    if (!this->isAnyShown())
 +    {
-+        // The user can close them
-+        this->checkTimer_.stop();
 +        return;
 +    }
 +
@@ -633,9 +673,10 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +            shown.push_back(id);
 +        }
 +    }
++    const QScopedValueRollback guard(this->busy_, this->busy_ + 1);
 +    for (const auto id : shown)
 +    {
-+        if (this->monitor_)
++        if (this->monitor_ && !this->isQuitting_)
 +        {
 +            this->monitor_->check(id);
 +        }
@@ -645,7 +686,16 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +
 +void StreamOverlays::restack()
 +{
-+    // A copy, since this sends messages to windows
++    this->forEachOverlay([](auto &overlay) {
++        overlay.restack();
++    });
++}
++
++void StreamOverlays::forEachOverlay(
++    const std::function<void(StreamOverlay &)> &function)
++{
++    const QScopedValueRollback guard(this->busy_, this->busy_ + 1);
++    // A copy, since they can change meanwhile
 +    std::vector<QPointer<StreamOverlay>> overlays;
 +    for (const auto &[overlay, id] : this->overlays_)
 +    {
@@ -655,7 +705,7 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +    {
 +        if (overlay)
 +        {
-+            overlay->restack();
++            function(*overlay);
 +        }
 +    }
 +}
@@ -671,29 +721,32 @@ index 0000000000000000000000000000000000000000..c71b37416b6a69bdb7a14bb76a1226d2
 +{
 +    this->overlays_.erase(overlay.get());
 +    this->retired_.push_back(std::move(overlay));
-+    this->deleteTimer_.start(0);
++    if (!this->isQuitting_ && this->busy_ == 0)
++    {
++        this->deleteTimer_.start(0);
++    }
 +}
 +
 +void StreamOverlays::deleteRetired()
 +{
 +    // While something is dragged out of an overlay, Windows runs a loop that
 +    // canDeleteWindows() can't see, and that returns into the overlay too
-+    if (!StreamOverlay::canDeleteWindows() ||
-+        QGuiApplication::mouseButtons() != Qt::NoButton)
++    if (QGuiApplication::mouseButtons() != Qt::NoButton)
 +    {
-+        this->deleteTimer_.start(RETRY_DELETE);
++        this->deleteTimer_.start(RETRY_BUSY);
 +        return;
 +    }
++    const QScopedValueRollback guard(this->busy_, this->busy_ + 1);
 +    const auto overlays = std::exchange(this->retired_, {});
 +}
 +
 +}  // namespace chatterino
 diff --git a/src/singletons/StreamOverlays.hpp b/src/singletons/StreamOverlays.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e84fb5dc47e65f500ef2662c4aebb5f6eef65a1
+index 0000000000000000000000000000000000000000..ec48d84824ad561b5a47388c591c18eaf93935ef
 --- /dev/null
 +++ b/src/singletons/StreamOverlays.hpp
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,121 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -732,6 +785,11 @@ index 0000000000000000000000000000000000000000..8e84fb5dc47e65f500ef2662c4aebb5f
 +    StreamOverlays();
 +    ~StreamOverlays() override;
 +
++    /// For the end of the application, which can come while a dialog of an
++    /// overlay still runs. Hides everything, and deletes it if nothing returns
++    /// into it anymore. Otherwise, it's left alive, but does nothing.
++    static void quit(std::unique_ptr<StreamOverlays> overlays);
++
 +    /// Null if this instance of Chatterino has none
 +    static StreamOverlays *instance();
 +
@@ -761,6 +819,9 @@ index 0000000000000000000000000000000000000000..8e84fb5dc47e65f500ef2662c4aebb5f
 +    void applySettings();
 +    void start();
 +    void stop();
++    void stopTimers();
++    /// stop(), but also possible while this is busy. Nothing can start again.
++    void shutDown();
 +    void listen();
 +    void setStatus(const QString &status);
 +
@@ -774,6 +835,8 @@ index 0000000000000000000000000000000000000000..8e84fb5dc47e65f500ef2662c4aebb5f
 +
 +    void checkShown();
 +    void restack();
++    /// The function may send messages to windows
++    void forEachOverlay(const std::function<void(StreamOverlay &)> &function);
 +    bool isAnyShown() const;
 +    void retire(std::unique_ptr<StreamOverlay> overlay);
 +    void deleteRetired();
@@ -782,8 +845,10 @@ index 0000000000000000000000000000000000000000..8e84fb5dc47e65f500ef2662c4aebb5f
 +    std::unique_ptr<UserscriptServer> server_;
 +    std::unique_ptr<BrowserMonitor> monitor_;
 +    std::unique_ptr<StreamTracker> tracker_;
-+    /// Calls to the tracker that are running
-+    int callDepth_ = 0;
++    /// How many functions are running that can lead to other calls of this
++    /// class. Meanwhile, neither this nor what it owns may be deleted.
++    int busy_ = 0;
++    bool isQuitting_ = false;
 +
 +    /// Those that belong to a view of the tracker
 +    std::map<StreamOverlay *, WindowId> overlays_;
@@ -2206,10 +2271,10 @@ index 297fafd8b203022df657562f68dfeaae15c418fa..9e6df267eaba537c5b6980477838c77e
  
 diff --git a/src/util/BrowserMonitor.cpp b/src/util/BrowserMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81cdceea9e6
+index 0000000000000000000000000000000000000000..a02edc3624a320bd94012d1206b793bf1cf25dd9
 --- /dev/null
 +++ b/src/util/BrowserMonitor.cpp
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,535 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -2381,7 +2446,7 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +        return true;
 +    }
 +
-+    // The window can move in between, but both must be from the same moment
++    // The window can move in between, but all must be from the same moment
 +    for (int i = 0; i < 5; i++)
 +    {
 +        RECT before{};
@@ -2389,8 +2454,17 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +        RECT after{};
 +        if (!GetWindowRect(hwnd, &before) ||
 +            FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
-+                                         &frame, sizeof(frame))) ||
-+            !GetWindowRect(hwnd, &after))
++                                         &frame, sizeof(frame))))
++        {
++            return false;
++        }
++        if (window.browser == BrowserKind::Chromium)
++        {
++            window.pages.clear();
++            EnumChildWindows(hwnd, addPage,
++                             reinterpret_cast<LPARAM>(&window.pages));
++        }
++        if (!GetWindowRect(hwnd, &after))
 +        {
 +            return false;
 +        }
@@ -2406,12 +2480,6 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +    if (const auto dpi = GetDpiForWindow(hwnd); dpi != 0)
 +    {
 +        window.scale = dpi / 96.0;
-+    }
-+    if (window.browser == BrowserKind::Chromium)
-+    {
-+        window.pages.clear();
-+        EnumChildWindows(hwnd, addPage,
-+                         reinterpret_cast<LPARAM>(&window.pages));
 +    }
 +    return true;
 +}
@@ -2529,7 +2597,8 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +        {
 +            continue;
 +        }
-+        if (processOf(toHandle(id)) != entry.process)
++        if (processOf(toHandle(id)) != entry.process ||
++            !canBeMainWindow(toHandle(id)))
 +        {
 +            // The caller isn't ready for an event now. Until it's told, a new
 +            // window with the same handle must not take this one's place.
@@ -2538,11 +2607,9 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +            continue;
 +        }
 +        readWindow(entry.window);
-+        if (hasNewTitle(entry.window, entry.reported) ||
-+            hasNewPlace(entry.window, entry.reported))
-+        {
-+            entry.isReportOutdated = true;
-+        }
++        entry.isTitleOutdated |= hasNewTitle(entry.window, entry.reported) ||
++                                 hasNewPlace(entry.window, entry.reported);
++        entry.isPlaceOutdated |= hasNewPlace(entry.window, entry.reported);
 +    }
 +
 +    std::vector<HWND> found;
@@ -2617,8 +2684,8 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +        return;
 +    }
 +
-+    const auto isOutdated = std::exchange(entry->isReportOutdated, false);
-+    if (isOutdated || hasNewTitle(entry->window, entry->reported))
++    if (std::exchange(entry->isTitleOutdated, false) ||
++        hasNewTitle(entry->window, entry->reported))
 +    {
 +        const auto title = entry->window.title;
 +        entry->reported.title = title;
@@ -2633,13 +2700,20 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +
 +    const auto window = entry->window;
 +    auto &reported = entry->reported;
-+    if (isOutdated || hasNewPlace(window, reported))
++    if (std::exchange(entry->isPlaceOutdated, false) ||
++        hasNewPlace(window, reported))
 +    {
 +        reported.rect = window.rect;
 +        reported.frame = window.frame;
 +        reported.minimized = window.minimized;
 +        this->events_.moved(window);
 +    }
++}
++
++void BrowserMonitor::stop()
++{
++    this->hooks_.reset();
++    this->goneTimer_.stop();
 +}
 +
 +void BrowserMonitor::handleEvent(uint32_t event, WindowId id)
@@ -2729,15 +2803,19 @@ index 0000000000000000000000000000000000000000..3da8b45386c3a0eb8783a5e02fa7c81c
 +{
 +}
 +
++void BrowserMonitor::stop()
++{
++}
++
 +#endif
 +
 +}  // namespace chatterino
 diff --git a/src/util/BrowserMonitor.hpp b/src/util/BrowserMonitor.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..1179760d45ab796818d8e470f91a737a41f73493
+index 0000000000000000000000000000000000000000..e04d53f0186acaaeb1310c74041d1467a87409b9
 --- /dev/null
 +++ b/src/util/BrowserMonitor.hpp
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,99 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -2797,6 +2875,10 @@ index 0000000000000000000000000000000000000000..1179760d45ab796818d8e470f91a737a
 +    /// Finds out what happened to a window if Windows didn't tell
 +    void check(WindowId id);
 +
++    /// Windows tells nothing anymore. Unlike deleting it, this is allowed
++    /// during an event.
++    void stop();
++
 +private:
 +    class Hooks;
 +
@@ -2813,7 +2895,8 @@ index 0000000000000000000000000000000000000000..1179760d45ab796818d8e470f91a737a
 +        BrowserWindow reported;
 +        /// A list had something newer than that, so even a return to it has to
 +        /// be told
-+        bool isReportOutdated = false;
++        bool isTitleOutdated = false;
++        bool isPlaceOutdated = false;
 +        /// It's closed, but that wasn't told yet
 +        bool isGone = false;
 +    };
@@ -3452,10 +3535,10 @@ index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc
 +}  // namespace chatterino
 diff --git a/src/widgets/StreamOverlay.cpp b/src/widgets/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..573b2c787e436fecc53bc44d7f1314af411641d8
+index 0000000000000000000000000000000000000000..1f16ccfe5504ada140d32c2e87572bb8d316dfc4
 --- /dev/null
 +++ b/src/widgets/StreamOverlay.cpp
-@@ -0,0 +1,782 @@
+@@ -0,0 +1,788 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -3869,6 +3952,7 @@ index 0000000000000000000000000000000000000000..573b2c787e436fecc53bc44d7f1314af
 +    };
 +    setBlocked(*split, true);
 +    this->stack_->addWidget(split);
++    split->getChannelView().setFocusPolicy(Qt::TabFocus);
 +
 +    return {
 +        .channel = channel,
@@ -3896,6 +3980,11 @@ index 0000000000000000000000000000000000000000..573b2c787e436fecc53bc44d7f1314af
 +        setBlocked(*old.split, true);
 +        dropFocus(*this);
 +        this->putAway(old, true);
++        if (isAppAboutToQuit())
++        {
++            // It began during that. There's nothing left that a new split needs.
++            return;
++        }
 +    }
 +
 +    const auto it = std::ranges::find(this->entries_, channel, &Entry::channel);
@@ -4766,7 +4855,7 @@ index 0000000000000000000000000000000000000000..6dbab690a58fdccb0675a309aa920f23
 +
 +}  // namespace chatterino
 diff --git a/src/widgets/settingspages/GeneralPage.cpp b/src/widgets/settingspages/GeneralPage.cpp
-index 5342b92d1fb6e9ef8d7c8a811cb995bf515f2178..1ff76006ee3926e20eb633e94f0a599aabf281c8 100644
+index 5342b92d1fb6e9ef8d7c8a811cb995bf515f2178..09a47674f67dd47906ea5c9a61702270dd8dac28 100644
 --- a/src/widgets/settingspages/GeneralPage.cpp
 +++ b/src/widgets/settingspages/GeneralPage.cpp
 @@ -18,7 +18,9 @@
@@ -4779,7 +4868,15 @@ index 5342b92d1fb6e9ef8d7c8a811cb995bf515f2178..1ff76006ee3926e20eb633e94f0a599a
  #include "util/FuzzyConvert.hpp"
  #include "util/Helpers.hpp"
  #include "util/IncognitoBrowser.hpp"
-@@ -47,6 +49,9 @@ const QString FIREFOX_EXTENSION_LINK =
+@@ -35,6 +37,7 @@
+ #include <QMessageBox>
+ #include <QPalette>
+ #include <QSignalBlocker>
++#include <QUrl>
+ 
+ namespace {
+ 
+@@ -47,6 +50,9 @@ const QString FIREFOX_EXTENSION_LINK =
      u"https://addons.mozilla.org/en-US/firefox/addon/chatterino-native-host/"_s;
  
  #ifdef Q_OS_WIN
@@ -4789,24 +4886,27 @@ index 5342b92d1fb6e9ef8d7c8a811cb995bf515f2178..1ff76006ee3926e20eb633e94f0a599a
  const QString META_KEY = u"Windows"_s;
  #else
  const QString META_KEY = u"Meta"_s;
-@@ -994,6 +999,48 @@ void GeneralPage::initLayout(GeneralPageView &layout)
+@@ -994,6 +1000,61 @@ void GeneralPage::initLayout(GeneralPageView &layout)
              "Attempt to force the Chatterino Browser Extension to work in "
              "certain browsers that do not work automatically.\ne.g. Librewolf")
          ->addTo(layout);
 +
-+    SettingWidget::checkbox("Allow the Twitch userscript", s.userscriptEnabled)
-+        ->setTooltip("Shows Chatterino's chat over Twitch's chat in the "
-+                     "browser. The userscript tells Chatterino which stream is "
-+                     "open, through a port that only this computer can reach.")
-+        ->addTo(layout);
-+    SettingWidget::intInput("Port for the userscript", s.userscriptPort,
-+                            {
-+                                .min = 1024,
-+                                .max = 65535,
-+                            })
-+        ->addTo(layout);
 +    if (auto *overlays = StreamOverlays::instance())
 +    {
++        SettingWidget::checkbox("Allow the Twitch userscript",
++                                s.userscriptEnabled)
++            ->setTooltip(
++                "Shows Chatterino's chat over Twitch's chat in the browser. "
++                "The userscript tells Chatterino which stream is open, through "
++                "a port that only this computer can reach.")
++            ->addTo(layout);
++        SettingWidget::intInput("Port for the userscript", s.userscriptPort,
++                                {
++                                    .min = 1024,
++                                    .max = 65535,
++                                })
++            ->addTo(layout);
++
 +        auto *box = new QHBoxLayout;
 +        box->addWidget(layout.makeButton("Copy key", [] {
 +            if (auto *overlays = StreamOverlays::instance())
@@ -4823,6 +4923,10 @@ index 5342b92d1fb6e9ef8d7c8a811cb995bf515f2178..1ff76006ee3926e20eb633e94f0a599a
 +        newKey->setToolTip("The userscript stops working until you copy the "
 +                           "new key and paste it there.");
 +        box->addWidget(newKey);
++        // A link's address would be found by the search
++        box->addWidget(layout.makeButton("Get the userscript", [] {
++            QDesktopServices::openUrl(QUrl(USERSCRIPT_LINK));
++        }));
 +        box->addStretch(1);
 +        layout.addLayout(box);
 +
@@ -4831,10 +4935,16 @@ index 5342b92d1fb6e9ef8d7c8a811cb995bf515f2178..1ff76006ee3926e20eb633e94f0a599a
 +                         [overlays, status] {
 +                             status->setText("Status: " + overlays->status());
 +                         });
++        layout.addDescription(
++            "Turn off the browser extension while using the userscript.");
 +    }
-+    layout.addDescription(
-+        formatRichNamedLink(USERSCRIPT_LINK, "Get the Twitch userscript.") +
-+        " Turn off the browser extension while using it.");
++    else
++    {
++        layout.addDescription(
++            "The Twitch userscript isn't available in this instance of "
++            "Chatterino, because it was started with its own channels and "
++            "doesn't save settings.");
++    }
  #endif
  
      {
@@ -5079,10 +5189,10 @@ index f6617429beba3eb428d650949479343c03b3c8bc..062dac3ebe4c49aada507ccf9dd9ee45
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
 diff --git a/tests/src/BrowserMonitor.cpp b/tests/src/BrowserMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e33362586
+index 0000000000000000000000000000000000000000..6b40a888ce3c9592deb8083868d332974ec4326a
 --- /dev/null
 +++ b/tests/src/BrowserMonitor.cpp
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,272 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -5126,6 +5236,21 @@ index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e
 +            return false;
 +        }
 +        QCoreApplication::processEvents();
++        QThread::msleep(5);
++    }
++    return true;
++}
++
++/// Without processing events
++bool waitFor(const std::function<bool()> &condition)
++{
++    const QDeadlineTimer deadline(10s);
++    while (!condition())
++    {
++        if (deadline.hasExpired())
++        {
++            return false;
++        }
 +        QThread::msleep(5);
 +    }
 +    return true;
@@ -5192,17 +5317,23 @@ index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e
 +            },
 +    });
 +
-+    const QString title("Chatterino BrowserMonitorTest");
++    // If this test crashes, the window stays. It has the process in its title,
++    // so that the next attempt doesn't take it for its own, and closes itself
++    // after 2 minutes.
 +    QProcess process;
-+    process.start(
-+        "powershell.exe",
-+        {"-NoProfile", "-NonInteractive", "-Command",
-+         "Add-Type -AssemblyName System.Windows.Forms;"
-+         "$form = New-Object System.Windows.Forms.Form;"
-+         "$form.Text = '" +
-+             title +
-+             "';"
-+             "[System.Windows.Forms.Application]::Run($form)"});
++    process.start("powershell.exe",
++                  {"-NoProfile", "-NonInteractive", "-Command",
++                   "Add-Type -AssemblyName System.Windows.Forms;"
++                   "$form = New-Object System.Windows.Forms.Form;"
++                   "$form.Text = 'BrowserMonitorTest ' + $PID;"
++                   "$timer = New-Object System.Windows.Forms.Timer;"
++                   "$timer.Interval = 120000;"
++                   "$timer.add_Tick({ $form.Close() });"
++                   "$timer.Start();"
++                   "[System.Windows.Forms.Application]::Run($form)"});
++    ASSERT_TRUE(process.waitForStarted());
++    const auto title =
++        QString("BrowserMonitorTest %1").arg(process.processId());
 +    HWND hwnd = nullptr;
 +    ASSERT_TRUE(pumpUntil(
 +        [&] {
@@ -5230,7 +5361,7 @@ index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e
 +    EXPECT_FALSE(window->maximized);
 +    EXPECT_FALSE(window->frame.isEmpty());
 +    EXPECT_TRUE(window->rect.contains(window->frame));
-+    EXPECT_GE(window->scale, 1);
++    EXPECT_EQ(GetDpiForWindow(hwnd) / 96.0, window->scale);
 +
 +    // The first events are from showing it
 +    pumpFor(1s);
@@ -5247,10 +5378,9 @@ index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e
 +    // Before the call, in case events already come while it waits
 +    titles.clear();
 +    setTitle(hwnd, L"Another title");
-+    ASSERT_TRUE(pumpUntil([&] {
-+        return !titles.empty();
++    EXPECT_TRUE(pumpUntil([&] {
++        return titles.contains("Another title");
 +    }));
-+    EXPECT_EQ("Another title", titles.back());
 +
 +    const auto place = window->rect.translated(30, 40);
 +    setPlace(hwnd, nullptr, place.topLeft(), SWP_NOZORDER);
@@ -5259,7 +5389,47 @@ index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e
 +               moved->frame == window->frame.translated(30, 40);
 +    }));
 +
++    // A list that has the new place first isn't a reason to report the title
 +    pumpFor(100ms);
++    titles.clear();
++    moved.reset();
++    setPlace(hwnd, nullptr, window->rect.topLeft(), SWP_NOZORDER);
++    EXPECT_TRUE(waitFor([&] {
++        const auto listed = find();
++        return listed && listed->rect == window->rect;
++    }));
++    EXPECT_FALSE(moved.has_value());
++    EXPECT_TRUE(pumpUntil([&] {
++        return moved && moved->rect == window->rect;
++    }));
++    pumpFor(100ms);
++    EXPECT_EQ(QStringList(), titles);
++
++    ShowWindowAsync(hwnd, SW_MAXIMIZE);
++    EXPECT_TRUE(pumpUntil([&] {
++        const auto listed = find();
++        return listed && listed->maximized;
++    }));
++    ShowWindowAsync(hwnd, SW_RESTORE);
++    EXPECT_TRUE(pumpUntil([&] {
++        const auto listed = find();
++        return listed && !listed->maximized && listed->rect == window->rect;
++    }));
++
++    // It could come back, so it must not count as closed
++    ShowWindowAsync(hwnd, SW_HIDE);
++    EXPECT_TRUE(pumpUntil([&] {
++        return !IsWindowVisible(hwnd) && moved && moved->minimized;
++    }));
++    const auto invisible = find();
++    EXPECT_TRUE(invisible && invisible->minimized);
++    ShowWindowAsync(hwnd, SW_SHOWNA);
++    EXPECT_TRUE(pumpUntil([&] {
++        return moved && !moved->minimized;
++    }));
++    pumpFor(100ms);
++    EXPECT_TRUE(closed.empty());
++
 +    reordered = 0;
 +    setPlace(hwnd, HWND_TOPMOST, {}, SWP_NOMOVE);
 +    EXPECT_TRUE(pumpUntil([&] {
@@ -5277,7 +5447,7 @@ index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e
 +
 +    ShowWindowAsync(hwnd, SW_RESTORE);
 +    EXPECT_TRUE(pumpUntil([&] {
-+        return moved && !moved->minimized && moved->rect == place;
++        return moved && !moved->minimized && moved->rect == window->rect;
 +    }));
 +
 +    EXPECT_TRUE(closed.empty());
@@ -7395,10 +7565,10 @@ index 0000000000000000000000000000000000000000..bbcb0f9ef204904952d1318db9a5c6a3
 +}  // namespace chatterino::overlay_test
 diff --git a/tests/src/StreamOverlays.cpp b/tests/src/StreamOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba983b920af
+index 0000000000000000000000000000000000000000..1b37702d7d0398d6cbe56fe488f0ec7cba2f90bf
 --- /dev/null
 +++ b/tests/src/StreamOverlays.cpp
-@@ -0,0 +1,617 @@
+@@ -0,0 +1,730 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -7413,6 +7583,7 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +
 +#include <QApplication>
 +#include <QDeadlineTimer>
++#include <QFile>
 +#include <QHostAddress>
 +#include <QJsonDocument>
 +#include <QJsonObject>
@@ -7424,9 +7595,11 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +#include <QThread>
 +#include <QTimer>
 +
++#include <algorithm>
 +#include <chrono>
 +#include <functional>
 +#include <memory>
++#include <optional>
 +#include <utility>
 +#include <vector>
 +
@@ -7526,6 +7699,16 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +QString ready(quint16 port)
 +{
 +    return QString("Ready on port %1").arg(port);
++}
++
++/// Whether the check of every second runs, or any other timer
++bool hasTimer(const QObject &object, std::optional<int> interval = {})
++{
++    return std::ranges::any_of(
++        object.findChildren<QTimer *>(), [&](const QTimer *timer) {
++            return timer->isActive() &&
++                   (!interval || timer->interval() == *interval);
++        });
 +}
 +
 +/// All that weren't deleted yet
@@ -7686,6 +7869,25 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +        return all.empty() ? nullptr : all.front();
 +    }
 +
++    /// After quit(), while it's still alive. Nothing may happen anymore.
++    void expectDead(const StreamOverlays &old)
++    {
++        EXPECT_EQ(nullptr, StreamOverlays::instance());
++        EXPECT_EQ("Off", old.status());
++        EXPECT_TRUE(isFree(this->port));
++        this->settings.userscriptEnabled.setValue(false);
++        this->settings.userscriptEnabled.setValue(true);
++        this->settings.userscriptPort.setValue(freePorts(1).front());
++        EXPECT_FALSE(hasTimer(old));
++        pumpFor(200ms);
++        EXPECT_FALSE(hasTimer(old));
++        EXPECT_EQ("Off", old.status());
++        for (const auto *overlay : allOverlays())
++        {
++            EXPECT_FALSE(overlay->isVisible());
++        }
++    }
++
 +    QString watchedChannel() const
 +    {
 +        return this->app.twitch.getWatchingChannel().get()->getName();
@@ -7711,10 +7913,7 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +
 +    this->settings.userscriptPort.setValue(freePorts(1).front());
 +    this->settings.userscriptPort.setValue(this->port);
-+    for (const auto *timer : this->overlays->findChildren<QTimer *>())
-+    {
-+        EXPECT_FALSE(timer->isActive());
-+    }
++    EXPECT_FALSE(hasTimer(*this->overlays));
 +    EXPECT_EQ("Off", this->overlays->status());
 +    EXPECT_TRUE(isFree(this->port));
 +    EXPECT_TRUE(this->settings.userscriptKey.getValue().isEmpty());
@@ -7760,6 +7959,10 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +    this->overlays->renewKey();
 +    const auto key = this->settings.userscriptKey.getValue();
 +    EXPECT_NE(old, key);
++    // Saved at once, or a crash would bring back the old one
++    QFile file(this->app.settingsDir.filePath("settings.json"));
++    EXPECT_TRUE(file.open(QIODevice::ReadOnly));
++    EXPECT_TRUE(file.readAll().contains(key.toLatin1()));
 +    EXPECT_TRUE(this->send(message, old).startsWith("HTTP/1.1 401 "));
 +    EXPECT_TRUE(this->send(message, key).startsWith("HTTP/1.1 200 "));
 +
@@ -7806,11 +8009,12 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +{
 +    // The spin box changes the setting with every key press
 +    this->create();
-+    const auto ports = freePorts(3);
++    // Together, this takes longer than the delay
++    const auto ports = freePorts(5);
 +    for (const auto next : ports)
 +    {
 +        this->settings.userscriptPort.setValue(next);
-+        pumpFor(50ms);
++        pumpFor(200ms);
 +    }
 +    EXPECT_TRUE(pumpUntil([&] {
 +        return this->overlays->status() == ready(ports.back());
@@ -7868,6 +8072,24 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +            return !overlay->isVisible();
 +        },
 +        2s));
++    EXPECT_FALSE(hasTimer(*this->overlays, 1000));
++}
++
++TEST_F(StreamOverlaysTest, ChecksOnlyWhileAChatIsVisible)
++{
++    this->create();
++    EXPECT_FALSE(hasTimer(*this->overlays, 1000));
++    auto *overlay = this->showA();
++    ASSERT_NE(nullptr, overlay);
++    EXPECT_TRUE(hasTimer(*this->overlays, 1000));
++
++    // Nobody tells when the user closes it
++    overlay->close();
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            return !hasTimer(*this->overlays, 1000);
++        },
++        3s));
 +}
 +
 +TEST_F(StreamOverlaysTest, KeepsBackgroundTabsJoined)
@@ -7918,10 +8140,7 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +    }));
 +    EXPECT_EQ("Off", this->overlays->status());
 +    EXPECT_TRUE(isFree(this->port));
-+    for (const auto *timer : this->overlays->findChildren<QTimer *>())
-+    {
-+        EXPECT_FALSE(timer->isActive());
-+    }
++    EXPECT_FALSE(hasTimer(*this->overlays));
 +
 +    this->settings.userscriptEnabled.setValue(true);
 +    EXPECT_TRUE(pumpUntil([&] {
@@ -7936,7 +8155,11 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +    bool wasCalled = false;
 +    WhileShowing filter([&] {
 +        wasCalled = true;
++        const PageMessage message{.tab = "t1", .channel = "a"};
++        EXPECT_TRUE(this->isAttached(message));
 +        this->settings.userscriptEnabled.setValue(false);
++        // The chat is still there, but isn't wanted anymore
++        EXPECT_FALSE(this->isAttached(message));
 +        pumpFor(50ms);
 +        // The tracker is still in its call
 +        EXPECT_NE("Off", this->overlays->status());
@@ -8011,10 +8234,70 @@ index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba9
 +    // It waits
 +    EXPECT_EQ(2U, allOverlays().size());
 +
-+    this->overlays.reset();
++    StreamOverlays::quit(std::move(this->overlays));
 +    EXPECT_TRUE(shown.isNull());
 +    EXPECT_TRUE(allOverlays().empty());
 +    EXPECT_TRUE(isFree(this->port));
++    EXPECT_EQ(nullptr, StreamOverlays::instance());
++}
++
++TEST_F(StreamOverlaysTest, QuittingDuringADialog)
++{
++    this->create();
++    const QPointer<StreamOverlay> overlay = this->showA();
++    ASSERT_FALSE(overlay.isNull());
++    const QPointer<StreamOverlays> old = this->overlays.get();
++
++    {
++        // It's on the stack, but belongs to the overlay
++        QMessageBox question(overlay.data());
++        QTimer::singleShot(0, qApp, [&] {
++            EXPECT_TRUE(question.isVisible());
++            StreamOverlays::quit(std::move(this->overlays));
++            EXPECT_FALSE(question.isVisible());
++            if (question.isVisible())
++            {
++                question.done(0);
++            }
++            ASSERT_FALSE(overlay.isNull());
++            EXPECT_FALSE(overlay->isVisible());
++        });
++        question.exec();
++        ASSERT_FALSE(overlay.isNull());
++    }
++
++    ASSERT_FALSE(old.isNull());
++    this->expectDead(*old);
++    EXPECT_FALSE(overlay.isNull());
++
++    // Only here, so that nothing of it is left for the next test
++    delete old.data();
++    EXPECT_TRUE(allOverlays().empty());
++}
++
++TEST_F(StreamOverlaysTest, QuittingDuringACallOfTheTracker)
++{
++    this->create();
++    const QPointer<StreamOverlays> old = this->overlays.get();
++    bool wasCalled = false;
++    WhileShowing filter([&] {
++        wasCalled = true;
++        StreamOverlays::quit(std::move(this->overlays));
++        ASSERT_FALSE(old.isNull());
++        EXPECT_EQ(1U, allOverlays().size());
++    });
++    this->overlays->windows = {firefox(1, "a - Twitch - Firefox")};
++    // Its connection is closed
++    EXPECT_FALSE(this->send({.tab = "t1", .channel = "a"}).contains("true"));
++    EXPECT_TRUE(wasCalled);
++
++    ASSERT_FALSE(old.isNull());
++    this->expectDead(*old);
++    EXPECT_EQ(1U, allOverlays().size());
++    EXPECT_NE("a", this->watchedChannel());
++
++    delete old.data();
++    EXPECT_TRUE(allOverlays().empty());
 +}
 diff --git a/tests/src/StreamState.cpp b/tests/src/StreamState.cpp
 new file mode 100644
