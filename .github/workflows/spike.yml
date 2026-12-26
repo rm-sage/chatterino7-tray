@@ -1,0 +1,42 @@
+name: Spike
+on:
+  push:
+    branches: [spike/userscript]
+permissions:
+  contents: read
+jobs:
+  spike:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [connection-firefox, connection-edge, geometry-firefox, geometry-edge]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - shell: pwsh
+        run: |
+          pip install -q selenium mss
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "resolution: $_" }
+      - if: matrix.test == 'connection-firefox'
+        shell: bash
+        run: |
+          curl -sL -o vm.xpi https://addons.mozilla.org/firefox/downloads/file/5170937/violentmonkey-2.50.0.xpi
+          python -u connection.py firefox "$(cygpath -w "$PWD/vm.xpi")"
+      - if: matrix.test == 'connection-edge'
+        shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          gh release download v2.50.0 -R violentmonkey/violentmonkey -p '*mv3*.zip' -O vm.zip && mkdir vm && unzip -q vm.zip -d vm
+          python -u connection.py edge "$(cygpath -w "$(dirname "$(find "$PWD/vm" -name manifest.json | head -1)")")"
+      - if: startsWith(matrix.test, 'geometry')
+        shell: bash
+        run: |
+          b=${{ matrix.test }}; b=${b#geometry-}
+          python -u geometry.py $b 100
+          python -u scale.py 150 && python -u geometry.py $b 150
+          python -u scale.py 125 && python -u geometry.py $b 125
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with: {name: "shots-${{ matrix.test }}", path: out}
