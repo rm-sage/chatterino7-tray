@@ -189,6 +189,10 @@ answer to preflights. The key is 32 random bytes, created when the setting is
 first turned on; **New key** replaces it. If the port is taken, the settings page
 says so.
 
+Accepted risk: the script sends the key to whatever listens on that port. A program
+that takes the port while Chatterino is closed can learn the key, and could then
+move or hide the overlay or switch its channel, nothing more. **New key** ends that.
+
 It doesn't use the existing `HttpServer`, which is made for short logins and only
 passes on the path.
 
