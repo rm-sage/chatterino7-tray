@@ -32,11 +32,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/CMakeLists.txt                    |    5 +
  tests/src/BrowserWindows.cpp            |  478 +++++
  tests/src/SplitInput.cpp                |  369 ++++
- tests/src/StreamOverlay.cpp             | 1128 ++++++++++
+ tests/src/StreamOverlay.cpp             | 1136 +++++++++++
  tests/src/StreamState.cpp               |  356 ++++
  tests/src/StreamTracker.cpp             | 2496 +++++++++++++++++++++++
  tests/src/UserscriptServer.cpp          | 1084 ++++++++++
- 31 files changed, 9171 insertions(+), 7 deletions(-)
+ 31 files changed, 9179 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamTracker.cpp
  create mode 100644 src/singletons/StreamTracker.hpp
  create mode 100644 src/singletons/UserscriptServer.cpp
@@ -4599,10 +4599,10 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..a9728f2698bc95f7bf02cfce7e326800
      std::tuple<QString, QString> params = this->GetParam();
 diff --git a/tests/src/StreamOverlay.cpp b/tests/src/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6b70e86367184231af0a0f3b3c73e0b6f56a35ff
+index 0000000000000000000000000000000000000000..3c918a1e632a0877d2a144772051040d172f3361
 --- /dev/null
 +++ b/tests/src/StreamOverlay.cpp
-@@ -0,0 +1,1128 @@
+@@ -0,0 +1,1136 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -4619,6 +4619,7 @@ index 0000000000000000000000000000000000000000..6b70e86367184231af0a0f3b3c73e0b6
 +#include "mocks/BaseApplication.hpp"
 +#include "mocks/Channel.hpp"
 +#include "mocks/EmoteController.hpp"
++#include "mocks/Logging.hpp"
 +#include "mocks/TwitchIrcServer.hpp"
 +#include "mocks/UserData.hpp"
 +#include "providers/bttv/BttvEmotes.hpp"
@@ -4738,6 +4739,13 @@ index 0000000000000000000000000000000000000000..6b70e86367184231af0a0f3b3c73e0b6
 +    }
 +
 +    MockTwitch twitch;
++
++    ILogging *getChatLogger() override
++    {
++        return &this->logging;
++    }
++
++    mock::EmptyLogging logging;
 +
 +    IUserDataController *getUserData() override
 +    {
