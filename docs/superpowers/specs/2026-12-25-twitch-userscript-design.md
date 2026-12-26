@@ -195,7 +195,8 @@ passes on the path.
 **Matching the browser window.** The page doesn't know its window handle. For each
 visible top-level window of a known browser, the app works out what that browser
 would report as its position and size, and picks the one that matches `window`
-within a few pixels, then by title if several do. If a tab has no match yet and
+within 4 pixels plus 1.2% (Firefox's numbers are up to 1% off when zoomed), then
+by title if several do. If a tab has no match yet and
 this isn't conclusive, it uses the foreground window, but only if `focused` is
 true and it is a browser. Otherwise it attaches nothing.
 
@@ -222,8 +223,11 @@ channel's emote menu and reply popups.
 
 The app also doesn't rely on the page to notice that it's gone:
 
-- When the browser window's title changes (another tab, another page), sending is
-  blocked at once, and the overlay hides after 150 ms unless the page confirms.
+- When the browser window's title changes (another tab, another page) to one that
+  doesn't start with the title the page last reported, sending is blocked at once,
+  and the overlay hides after 150 ms unless the page confirms. Edge updates its
+  window title about 0.2 seconds after the page does, so a title the page already
+  reported must not count as a change.
 - After 6 seconds without a message, the overlay hides.
 - Channels of open background tabs stay loaded for 3 minutes after their last
   message, so that coming back is quick.
@@ -292,6 +296,8 @@ owner sees" with FFZ and 7TV both on.
    - exact placement with the chat on the left and right, in Firefox, and in Edge, which doesn't tell a page where it
      is on the screen
    - whether the test machine can switch to 150% scaling
+
+   Done on 2026-12-25, all passed. See "Results of step 1".
 2. **Stage 1**: server, overlay, right channel, no taskbar icon, docked emote
    menu, covering the whole column. Release.
 3. **Capture**: the script gets a menu entry that saves the structure of the chat
@@ -305,14 +311,39 @@ owner sees" with FFZ and 7TV both on.
 
 - Twitch can change its page at any time. The fallback is full-column chat, and a
   fixed script needs no new Chatterino build.
-- Browsers are tightening access to local servers. Extension requests appear to
-  be exempt today; step 1 checks that.
+- Browsers are tightening access to local servers. Extension requests are exempt
+  today (checked in step 1), but that could change.
 - Twitch, FFZ and 7TV all keep processing the hidden chat, which probably costs
   more CPU and memory than the official extension did. Stage 2 measures it, and
   the script gets a switch back to covering the whole column.
 - FFZ or 7TV can change at any time too, with the same fallback.
 - The patch is larger, so new Chatterino7 releases will need manual fixes more
   often.
+
+## Results of step 1
+
+Measured on GitHub's Windows Server 2025 machine with Firefox 162, Edge 159 and
+Violentmonkey 2.50.0, logged out, at 100, 125 and 150% scaling.
+
+- **Connection:** works in both browsers without a prompt. The same request from
+  Twitch's own page does open a prompt. Neither browser sent `Origin`, and there
+  was no preflight. A request that hangs can be given up on.
+- **Leaving a page:** a message arrives when the tab is hidden and when going to
+  another page. When a visible tab was closed, Firefox sent nothing.
+- **Placement:** Firefox's `mozInnerScreenX/Y` plus the element's position, times
+  `devicePixelRatio`, was within 1 pixel. For Edge, the position of the window's
+  visible `Chrome_RenderWidgetHostHWND` child plus the element's position times
+  `devicePixelRatio` was within 2.
+- **Matching:** the right window was found side by side, 20 pixels apart, and both
+  maximized (by title), at six zoom levels in Firefox. Two maximized windows with
+  the same title can't be told apart by position or title.
+- **What each browser reports as its window:** Firefox, `GetWindowRect` divided by
+  `devicePixelRatio`. Edge, `GetWindowRect` divided by the window's scaling, or
+  the DWM frame bounds if it's maximized.
+
+Not tested: two monitors with different scaling, Edge with a sidebar or split
+view (which can have several such child windows), and a real Chatterino window on
+top, which stage 1's tests cover.
 
 ## Left to the builder
 
