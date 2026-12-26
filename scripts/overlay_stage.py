@@ -150,6 +150,10 @@ class Page(stand_ins.Twitch):
              if desktop.class_name(hwnd) in ("MozillaWindowClass",
                                              "Chrome_WidgetWin_1")
              and desktop.title(hwnd).startswith(title)), None))
+        if desktop.user32.GetForegroundWindow() != self.hwnd:
+            # Windows doesn't always allow a new window to come to the front
+            left, top, _, _ = desktop.rect(self.hwnd)
+            desktop.click(left + 60, top + 300)
 
     def read(self, **changes):
         """What the page would report now"""
@@ -288,7 +292,9 @@ class Stage:
         print(f"  {label}: page {chat}, Chatterino {actual}", flush=True)
         self.shot(label)
         assert near(actual, chat), f"{actual} isn't {chat}"
-        assert desktop.window_at(*desktop.center(chat)) == hwnd
+        assert desktop.user32.GetDpiForWindow(hwnd) == 96 * self.scale
+        top = desktop.window_at(*desktop.center(chat))
+        assert top == hwnd, f"under {desktop.title(top)!r}"
         return hwnd
 
     def begin(self, channel="alpha", has_script=False, **app):

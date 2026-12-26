@@ -59,33 +59,38 @@ def test_dialog(stage):
 
 
 def test_order(stage):
-    """How the browser takes a place in the order of the windows"""
+    """How long the browser takes to come along, and what makes it"""
     page, overlay = stage.begin()
-    user32 = desktop.user32
     left, top, right, bottom = desktop.rect(overlay)
-    flags = 0x13
     lower = page.hwnd
-    ways = {"nothing": None, "async": 0x4000, "sync": 0, "no owner": 0x4200,
-            "not sending": 0x4400, "not sending, sync": 0x400}
-    with page.repeating():
-        for name, more in ways.items():
-            with test_overlay.other_window(
-                    (left - 500, top + 50, left + 100, bottom - 100)) as other:
-                names = {overlay: "chat", lower: "browser", other: "other"}
+    for name, more in (("nothing", None), ("nothing", None), ("async", 0x4000),
+                       ("sync", 0), ("not sending", 0x400)):
+        page.repeat()
+        with test_overlay.other_window(
+                (left - 500, top + 50, left + 100, bottom - 100)) as other:
+            names = {overlay: "chat", lower: "browser", other: "other"}
 
-                def order():
-                    return [names[hwnd] for hwnd in desktop.visible_windows()
-                            if hwnd in names]
+            def order():
+                return [names[hwnd] for hwnd in desktop.visible_windows()
+                        if hwnd in names]
 
+            page.repeat()
+            time.sleep(1)
+            with desktop.Watcher(order) as watcher:
+                clicked = time.monotonic()
                 stage.click_input(overlay)
+                time.sleep(2.2)
+                second = time.monotonic()
+                if more is None:
+                    page.repeat()
+                else:
+                    print("  returned", desktop.user32.SetWindowPos(
+                        lower, overlay, 0, 0, 0, 0, 0x13 | more))
                 time.sleep(1)
-                before = order()
-                if more is not None:
-                    user32.SetWindowPos(lower, overlay, 0, 0, 0, 0,
-                                        flags | more)
-                time.sleep(0.5)
-                print(f"  {name}: {before} -> {order()}")
-            time.sleep(0.5)
+            print(f"  {name} {second - clicked:.2f} s after the click:",
+                  [(round(at - clicked, 2), value)
+                   for at, value in watcher.log])
+        time.sleep(0.5)
 
 
 test_overlay.TESTS = [test_order]
