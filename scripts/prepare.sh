@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Finds the newest stable Chatterino7 release and applies our patch to it.
+# Finds the newest stable Chatterino7 release and applies our patches to it.
 #
 # Usage: scripts/prepare.sh <work directory> [upstream tag]
 #
 # Results are written as key=value lines to $GITHUB_OUTPUT (or stdout):
 #   upstream_tag, release_tag, version, needs_build, qt_version, conan_version
-# The re-generated patch ends up in <work directory>/patches.
+# The re-generated patches end up in <work directory>/patches.
 set -euo pipefail
 
 UPSTREAM=SevenTV/chatterino7
@@ -30,15 +30,22 @@ echo "upstream_tag=$tag" >> "$out"
 
 mkdir -p "$work"
 src=$work/source
-# The whole history is needed to merge the patch if it doesn't apply directly.
+# The whole history is needed to merge a patch if it doesn't apply directly.
 git clone --quiet --filter=blob:none "https://github.com/$UPSTREAM.git" "$src"
 git -C "$src" -c advice.detachedHead=false checkout --quiet "$tag"
 git -C "$src" config user.name "${GIT_USER_NAME:-chatterino7-tray}"
 git -C "$src" config user.email "${GIT_USER_EMAIL:-actions@users.noreply.github.com}"
 
 if ! git -C "$src" am --3way "$root"/patches/*.patch; then
-    echo "::error::The patch conflicts with $tag"
+    echo "::error::The patches conflict with $tag"
     git -C "$src" diff --name-only --diff-filter=U
+    exit 1
+fi
+# git am --3way skips a patch whose changes are already there, and succeeds
+patches=("$root"/patches/*.patch)
+commits=$(git -C "$src" rev-list --count "$tag..HEAD")
+if [ "$commits" != "${#patches[@]}" ]; then
+    echo "::error::expected ${#patches[@]} commits, got $commits"
     exit 1
 fi
 
