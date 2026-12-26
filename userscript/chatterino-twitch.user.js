@@ -96,14 +96,13 @@
       return (c.left + c.right) / 2 < innerWidth / 2 ? 'right' : 'left';
     }
     const p = player.getBoundingClientRect();
-    const distances = {
-      left: c.left - p.right,
-      right: p.left - c.right,
-      above: c.top - p.bottom,
-      below: p.top - c.bottom,
-    };
-    return Object.keys(distances).reduce(
-        (best, side) => (distances[side] > distances[best] ? side : best));
+    // The player scrolls with the page and the chat doesn't, so its height
+    // only matters if they aren't next to each other
+    const overlap = Math.min(c.right, p.right) - Math.max(c.left, p.left);
+    if (overlap < c.width / 2) {
+      return p.left + p.right < c.left + c.right ? 'left' : 'right';
+    }
+    return p.top + p.bottom < c.top + c.bottom ? 'above' : 'below';
   }
 
   /** Whether a menu or a window of the page is over the chat */
@@ -144,7 +143,8 @@
   let isLeft = false;
   let lastName;
   let nameChangedAt;
-  let coveredAt = -Infinity;
+  /** When the chat was first seen without anything over it, null while covered */
+  let clearSince = -Infinity;
 
   function isPageVisible() {
     return !isLeft && document.visibilityState === 'visible';
@@ -162,15 +162,14 @@
 
     let show = false;
     if (visible && channel) {
-      if (isCovered(chat, column)) {
-        coveredAt = now;
-      }
+      clearSince = isCovered(chat, column) ? null : clearSince ?? now;
       // Such a title doesn't tell which tab is in front. If this tab is closed
       // again, its chat could stay over the next one.
       const isTitleMissing = ['', 'Twitch'].includes(document.title) &&
           now - nameChangedAt < TITLE_LIMIT;
       show = !wantsTwitchChat && !document.fullscreenElement &&
-          !isTitleMissing && now - coveredAt >= CLEAR_TIME;
+          !isTitleMissing && clearSince !== null &&
+          now - clearSince >= CLEAR_TIME;
     }
 
     const {x, y, width, height} = channel ? chat.getBoundingClientRect() :
@@ -205,9 +204,10 @@
   const PROBLEMS = {
     context: 'The Twitch userscript for Chatterino doesn\'t start, because ' +
         'the page could read its key. In Violentmonkey, set "Inject into" to ' +
-        '"content" or "auto" for this script.',
-    key: 'Chatterino doesn\'t accept the userscript\'s key. Press "Copy key" ' +
-        'in Chatterino\'s settings (General, Browser Integration), then ' +
+        '"content" for this script.',
+    key: 'Chatterino doesn\'t accept the userscript\'s key. If you have ' +
+        'already entered a new one, reload this page. Otherwise, press "Copy ' +
+        'key" in Chatterino\'s settings (General, Browser Integration), then ' +
         'choose "Enter key" in Violentmonkey\'s menu.',
     script: 'The Twitch userscript is older than Chatterino. Update it in ' +
         'Violentmonkey.',
@@ -221,6 +221,10 @@
   const REPEAT_INTERVAL = 2000;
   /** Violentmonkey's own time limit isn't reliable */
   const ANSWER_LIMIT = 3000;
+  /** Until then, only one page asks for the key */
+  const ASK_INTERVAL = 60000;
+  /** A page that is still there after this time wasn't closed or reloaded */
+  const CANCEL_TIME = 2000;
 
   let seq = 0;
   /** The last message that was sent: {text, at, visible} */
@@ -230,26 +234,33 @@
   /** The next message is sent even if nothing changed */
   let mustRepeat = false;
 
-  /** Says it once, until it works again */
-  function tell(problem) {
-    if (document.hidden || GM_getValue('problem') === problem) {
+  /** Says it once. `name` is where that is remembered */
+  function tell(problem, name = 'problem', value = problem) {
+    if (document.hidden || GM_getValue(name) === value) {
       return;
     }
-    GM_setValue('problem', problem);
+    GM_setValue(name, value);
     alert(PROBLEMS[problem]);
   }
 
   function enterKey() {
-    GM_setValue('wasAsked', true);
+    GM_setValue('askedAt', Date.now());
     let question = KEY_QUESTION;
     for (;;) {
       const answer = prompt(question);
       if (answer === null) {
+        // Leaving the page or the tab can end the question as well
+        setTimeout(() => {
+          if (isPageVisible()) {
+            GM_setValue('wasAsked', true);
+          }
+        }, CANCEL_TIME);
         return;
       }
       const connection = answer.replace(/[\s"'`“”„‘’]/g, '');
       if (/^\d{1,5}:[\w-]+$/.test(connection)) {
         GM_setValue('connection', connection);
+        GM_setValue('refused', '');
         GM_setValue('problem', '');
         sent = null;
         update();
@@ -267,7 +278,9 @@
     } else if (status === 401) {
       // It can have been replaced in the meantime
       if (GM_getValue('connection') === connection) {
-        tell('key');
+        // Only stops the pages that use this one. A page from the browser's
+        // history may not know the new one yet.
+        tell('key', 'refused', connection);
       }
     } else if (status === 409) {
       const {protocol} = JSON.parse(responseText);
@@ -308,7 +321,7 @@
 
   function sendIfNeeded(state, now) {
     const connection = GM_getValue('connection');
-    if (!connection || GM_getValue('problem') === 'key') {
+    if (!connection || GM_getValue('refused') === connection) {
       return;
     }
     // Coming and going don't wait for anything
@@ -406,7 +419,8 @@
     noticeMove();
     const state = describe(parts, now);
     if (state.channel && state.visible && !GM_getValue('connection') &&
-        !GM_getValue('wasAsked')) {
+        !GM_getValue('wasAsked') &&
+        Date.now() - GM_getValue('askedAt', 0) >= ASK_INTERVAL) {
       enterKey();
       return;
     }

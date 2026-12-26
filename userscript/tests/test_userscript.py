@@ -749,6 +749,7 @@ def test_fullscreen_and_collapsed(twitch):
 def test_repeats_after_a_move(twitch):
     twitch.open_channel()
     old = twitch.driver.get_window_rect()
+    position = twitch.app.messages[-1]["window"]["x"]
     start = time.time()
     # As while dragging it
     for i in range(4):
@@ -759,7 +760,6 @@ def test_repeats_after_a_move(twitch):
     messages = twitch.app.since(start)
     twitch.driver.set_window_position(old["x"], old["y"])
 
-    position = twitch.app.messages[0]["window"]["x"]
     assert messages[-1]["window"]["x"] == position + 80
     same = [m for m in messages if flat(m) == flat(messages[-1])]
     assert same[0]["at"] - last < 0.6
