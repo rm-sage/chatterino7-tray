@@ -212,12 +212,12 @@ def title_after_load(driver, app, start):
           f"which was {loaded - start:.2f} s after the start")
 
 
-def title_after_change(app, start, path):
-    """When the script saw the channel, and when a title that names it"""
+def title_after_change(app, start, path, before):
+    """When the script saw the channel, and when its title"""
     name = path.strip("/").lower()
     seen = app.wait(lambda m: m["channel"] == name, start)
     named = app.wait(lambda m: m["channel"] == name
-                     and name in m["window"]["title"].lower(), start)
+                     and m["window"]["title"] not in (before, "", "Twitch"), start)
     shown = app.wait(lambda m: m["channel"] == name and m["show"], start)
     print(f"  channel after {seen['at'] - start:.2f} s, called "
           f"{seen['window']['title']!r}; its own title after "
@@ -305,7 +305,8 @@ def main(name, violentmonkey):
         wait_for("live channels", lambda: driver.execute_script(
             "return document.querySelector(arguments[0])", LINKS))
         time.sleep(3)
-        print("  title before:", driver.title)
+        before = driver.title
+        print("  title before:", before)
         start = time.time()
         fourth = driver.execute_script("""
             const link = document.querySelector(arguments[0]);
@@ -313,7 +314,7 @@ def main(name, violentmonkey):
             return link.pathname""", LINKS)
         print(" ", fourth)
         report(app, start, 8)
-        title_after_change(app, start, fourth)
+        title_after_change(app, start, fourth, before)
 
         for _, status, headers in app.requests:
             origin = headers.get("Origin")

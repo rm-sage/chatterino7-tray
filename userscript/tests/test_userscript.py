@@ -970,7 +970,7 @@ def test_key_from_another_tab(twitch):
 
     # It's replaced again while a message with the old one is on its way
     twitch.app.answering.clear()
-    twitch.app.key = KEY
+    twitch.app.key = KEY[1:] + "y"
     start = twitch.navigate("/xqc")
     wait_until(lambda: twitch.app.requests[-1][1] == 401)
     twitch.set_value("connection", twitch.app.connection)
