@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/splits/SplitInput.hpp   |   14 +
  tests/CMakeLists.txt                |    3 +
  tests/src/BrowserWindows.cpp        |  451 +++++++++++
- tests/src/SplitInput.cpp            |  208 +++++
+ tests/src/SplitInput.cpp            |  233 ++++++
  tests/src/StreamState.cpp           |  356 +++++++++
  tests/src/UserscriptServer.cpp      | 1084 +++++++++++++++++++++++++++
- 19 files changed, 3219 insertions(+), 6 deletions(-)
+ 19 files changed, 3244 insertions(+), 6 deletions(-)
  create mode 100644 src/singletons/UserscriptServer.cpp
  create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
@@ -1851,7 +1851,7 @@ index 0000000000000000000000000000000000000000..8c6921b2dc2d274f0ae5fe6d036bf606
 +    EXPECT_FALSE(titleBelongsTo(window, "Twitch"));
 +}
 diff --git a/tests/src/SplitInput.cpp b/tests/src/SplitInput.cpp
-index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d0ed684a9 100644
+index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f39b3c532 100644
 --- a/tests/src/SplitInput.cpp
 +++ b/tests/src/SplitInput.cpp
 @@ -9,6 +9,7 @@
@@ -1892,7 +1892,23 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
  
  using namespace chatterino;
  using ::testing::Exactly;
-@@ -120,7 +134,9 @@ public:
+@@ -117,10 +131,25 @@ public:
+     mock::EmoteController emotes;
+ };
+ 
++/// EmotePopup keeps all emojis in a static variable. Their images would crash
++/// when they're destroyed after the QApplication.
++class NoEmojisApplication : public MockApplication
++{
++public:
++    EmoteController *getEmotes() override
++    {
++        return &this->noEmojis;
++    }
++
++    EmoteController noEmojis;
++};
++
  class TestSplitInput : public SplitInput
  {
  public:
@@ -1902,7 +1918,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
      using SplitInput::SplitInput;
  
      void undoInput()
-@@ -129,6 +145,44 @@ public:
+@@ -129,6 +158,44 @@ public:
      }
  };
  
@@ -1947,7 +1963,28 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
  class SplitInputCompletionTest : public ::testing::Test
  {
  public:
-@@ -198,6 +252,160 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
+@@ -137,6 +204,20 @@ public:
+     TestSplitInput input{&this->split};
+ };
+ 
++class SplitInputEmoteMenuTest : public ::testing::Test
++{
++public:
++    SplitInputEmoteMenuTest()
++    {
++        // Closing the last window would end the event loops of later tests
++        QApplication::setQuitOnLastWindowClosed(false);
++    }
++
++    NoEmojisApplication mockApplication;
++    Split split{nullptr};
++    TestSplitInput input{&this->split};
++};
++
+ class SplitInputTest
+     : public ::testing::TestWithParam<std::tuple<QString, QString>>
+ {
+@@ -198,6 +279,158 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
      EXPECT_TRUE(edit.toPlainText().isEmpty());
  }
  
@@ -2000,7 +2037,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
 +
 +TEST_F(SplitInputCompletionTest, LockedChannelHasNoDialog)
 +{
-+    // Closing the last window would end the event loops of later tests
++    // As in SplitInputEmoteMenuTest
 +    QApplication::setQuitOnLastWindowClosed(false);
 +    // SelectChannelDialog has no Q_OBJECT, so it can't be searched for
 +    auto windows = [](const Split &split) {
@@ -2018,9 +2055,8 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
 +    EXPECT_EQ(unlockedBefore + 1, windows(unlocked));
 +}
 +
-+TEST_F(SplitInputCompletionTest, EmoteMenuDocks)
++TEST_F(SplitInputEmoteMenuTest, Docks)
 +{
-+    QApplication::setQuitOnLastWindowClosed(false);
 +    const QRect bounds(20, 30, 500, 600);
 +    std::optional<QRect> dock;
 +    this->split.getInput().emotePopupDock = [&] {
@@ -2075,9 +2111,8 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
 +    EXPECT_TRUE(this->input.emotePopup()->isDocked());
 +}
 +
-+TEST_F(SplitInputCompletionTest, EmoteMenuWithoutDockIsUnchanged)
++TEST_F(SplitInputEmoteMenuTest, IsUnchangedWithoutDock)
 +{
-+    QApplication::setQuitOnLastWindowClosed(false);
 +    this->input.openEmotePopup();
 +    const QPointer<EmotePopup> menu = this->input.emotePopup();
 +    ASSERT_FALSE(menu.isNull());
@@ -2091,7 +2126,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..cabbf7e8deeae5355167c40371233a1d
 +    EXPECT_TRUE(menu->isVisible());
 +}
 +
-+TEST_F(SplitInputCompletionTest, DockedEmoteMenuDoesntSaveItsBounds)
++TEST_F(SplitInputEmoteMenuTest, DoesntSaveDockedBounds)
 +{
 +    auto &windows = this->mockApplication.windowManager;
 +    const auto before = windows.emotePopupBounds();

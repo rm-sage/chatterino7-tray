@@ -324,9 +324,11 @@ jobs:
           filter='StreamState*:BrowserWindows*:UserscriptServer*:StreamTracker*:StreamOverlay*:SplitInput*:Updates.*'
           IFS=: read -ra patterns <<< "$filter"
           # Ours in upstream's SplitInput.cpp, where they could get lost alone
-          split_input_tests='BlockedSendKeepsTheText BlockedSendStopsRunCommand
-              LockedChannelHasNoDialog EmoteMenuDocks EmoteMenuWithoutDockIsUnchanged
-              DockedEmoteMenuDoesntSaveItsBounds'
+          our_tests='CompletionTest.BlockedSendKeepsTheText
+              CompletionTest.BlockedSendStopsRunCommand
+              CompletionTest.LockedChannelHasNoDialog
+              EmoteMenuTest.Docks EmoteMenuTest.IsUnchangedWithoutDock
+              EmoteMenuTest.DoesntSaveDockedBounds'
           for attempt in 1 2 3; do
               failed=
               timeout 10m bin/chatterino-test.exe --gtest_filter="$filter" | tee test.log ||
@@ -338,9 +340,9 @@ jobs:
                       failed+=" no $name test passed"
                   fi
               done
-              for test in $split_input_tests; do
-                  grep -q "^\[       OK \] SplitInputCompletionTest\.$test " test.log ||
-                      failed+=" $test didn't pass"
+              for test in $our_tests; do
+                  grep -q "^\[       OK \] SplitInput$test " test.log ||
+                      failed+=" SplitInput$test didn't pass"
               done
               [ -n "$failed" ] || exit 0
               if [ "$attempt" -lt 3 ]; then
