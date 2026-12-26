@@ -6,7 +6,7 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  src/CMakeLists.txt                  |   6 +
- src/singletons/UserscriptServer.cpp | 360 +++++++++++
+ src/singletons/UserscriptServer.cpp | 363 +++++++++++
  src/singletons/UserscriptServer.hpp |  63 ++
  src/util/BrowserWindows.cpp         | 219 +++++++
  src/util/BrowserWindows.hpp         |  74 +++
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/BrowserWindows.cpp        | 451 ++++++++++++++
  tests/src/StreamState.cpp           | 356 +++++++++++
  tests/src/UserscriptServer.cpp      | 924 ++++++++++++++++++++++++++++
- 11 files changed, 2738 insertions(+)
+ 11 files changed, 2741 insertions(+)
  create mode 100644 src/singletons/UserscriptServer.cpp
  create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
@@ -60,10 +60,10 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..432f2ed401b64032f3b0d67564fbe88b
          util/ThreadGuard.hpp
 diff --git a/src/singletons/UserscriptServer.cpp b/src/singletons/UserscriptServer.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd3c72b1b7
+index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c1779cc9f872
 --- /dev/null
 +++ b/src/singletons/UserscriptServer.cpp
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,363 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -125,7 +125,7 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +/// come from an extension or have none.
 +bool isOriginAllowed(const Request &request)
 +{
-+    if (true)
++    if (request.count(http::field::origin) == 0)
 +    {
 +        return true;
 +    }
@@ -136,7 +136,7 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +
 +bool isKeyCorrect(const QByteArray &expected, QByteArrayView actual)
 +{
-+    return actual.size() == expected.size() &&
++    return !expected.isEmpty() && actual.size() == expected.size() &&
 +           CRYPTO_memcmp(actual.data(), expected.data(),
 +                         static_cast<size_t>(expected.size())) == 0;
 +}
@@ -154,13 +154,19 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +    {
 +        // Otherwise, a body that arrives with its headers isn't read
 +        this->parser_.eager(true);
-+        this->parser_.header_limit(16384);
-+        this->parser_.body_limit(16384);
++        this->parser_.header_limit(MAX_HEADER_BYTES);
++        this->parser_.body_limit(MAX_BODY_BYTES);
++        socket->setReadBufferSize(MAX_HEADER_BYTES + MAX_BODY_BYTES);
 +
 +        QObject::connect(socket, &QTcpSocket::readyRead, this,
 +                         &Connection::read);
++        QObject::connect(socket, &QTcpSocket::disconnected, socket,
++                         &QObject::deleteLater);
 +        // Never restarted, so that slowly sending a request or not reading the
 +        // reply doesn't help
++        QTimer::singleShot(server->requestTimeout_, this, [this] {
++            this->socket_->abort();
++        });
 +    }
 +
 +private:
@@ -221,7 +227,7 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +        {
 +            if (state.error() == StateError::WrongProtocol)
 +            {
-+                this->reply(http::status::bad_request,
++                this->reply(http::status::conflict,
 +                            QJsonObject{{"protocol"_L1, USERSCRIPT_PROTOCOL}});
 +            }
 +            else
@@ -272,20 +278,13 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +        const auto host = singleHeader(request, http::field::host);
 +        const QByteArray ownHost =
 +            "127.0.0.1:" + QByteArray::number(this->server_->port());
-+        if (
++        if (!host || *host != QByteArrayView(ownHost) ||
 +            !isOriginAllowed(request))
 +        {
 +            return http::status::forbidden;
 +        }
 +
-+        const auto range = request.equal_range("X-Chatterino-Key");
-+        std::optional<QByteArrayView> key;
-+        if (range.first != range.second)
-+        {
-+            const auto value = range.first->value();
-+            key = QByteArrayView(value.data(),
-+                                 static_cast<qsizetype>(value.size()));
-+        }
++        const auto key = singleHeader(request, "X-Chatterino-Key");
 +        if (!key || !isKeyCorrect(this->server_->key_, *key))
 +        {
 +            return http::status::unauthorized;
@@ -307,7 +306,7 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +    bool hasTransferEncoding() const
 +    {
 +        return this->parser_.is_header_done() &&
-+               false;
++               this->parser_.get().count(http::field::transfer_encoding) > 0;
 +    }
 +
 +    void reply(http::status status, const QJsonObject &content)
@@ -360,7 +359,7 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +        QTimer::singleShot(std::chrono::milliseconds{100}, this, [this] {
 +            if (this->server_->isListening())
 +            {
-+                
++                this->server_->resumeAccepting();
 +            }
 +        });
 +    });
@@ -374,13 +373,17 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +bool UserscriptServer::listen(quint16 port)
 +{
 +    this->close();
-+    return this->server_->listen(QHostAddress::AnyIPv4, port);
++    return this->server_->listen(QHostAddress::LocalHost, port);
 +}
 +
 +void UserscriptServer::close()
 +{
 +    this->server_->close();
 +    const auto sockets = this->server_->findChildren<QTcpSocket *>();
++    for (auto *socket : sockets)
++    {
++        socket->abort();
++    }
 +}
 +
 +quint16 UserscriptServer::port() const
@@ -402,7 +405,7 @@ index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd
 +        const auto open = std::ranges::count_if(sockets, [](auto *other) {
 +            return other->state() != QAbstractSocket::UnconnectedState;
 +        });
-+        if (
++        if (open > MAX_CONNECTIONS ||
 +            socket->state() != QAbstractSocket::ConnectedState)
 +        {
 +            socket->abort();
