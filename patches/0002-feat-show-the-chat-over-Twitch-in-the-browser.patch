@@ -6,14 +6,14 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  src/CMakeLists.txt           |   4 +
- src/util/BrowserWindows.cpp  | 204 ++++++++++++++++++
- src/util/BrowserWindows.hpp  |  73 +++++++
- src/util/StreamState.cpp     | 216 +++++++++++++++++++
- src/util/StreamState.hpp     |  59 ++++++
+ src/util/BrowserWindows.cpp  | 219 +++++++++++++++++
+ src/util/BrowserWindows.hpp  |  74 ++++++
+ src/util/StreamState.cpp     | 221 +++++++++++++++++
+ src/util/StreamState.hpp     |  59 +++++
  tests/CMakeLists.txt         |   2 +
- tests/src/BrowserWindows.cpp | 391 +++++++++++++++++++++++++++++++++++
- tests/src/StreamState.cpp    | 323 +++++++++++++++++++++++++++++
- 8 files changed, 1272 insertions(+)
+ tests/src/BrowserWindows.cpp | 451 +++++++++++++++++++++++++++++++++++
+ tests/src/StreamState.cpp    | 356 +++++++++++++++++++++++++++
+ 8 files changed, 1386 insertions(+)
  create mode 100644 src/util/BrowserWindows.cpp
  create mode 100644 src/util/BrowserWindows.hpp
  create mode 100644 src/util/StreamState.cpp
@@ -45,10 +45,10 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..62c38a8ccc4761df000169060f22be20
          util/ThreadGuard.hpp
 diff --git a/src/util/BrowserWindows.cpp b/src/util/BrowserWindows.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6db110d5fe39151786d9e3135ebc5ced49a2437c
+index 0000000000000000000000000000000000000000..71355215aaded4aeb89737397044c986d15c06d0
 --- /dev/null
 +++ b/src/util/BrowserWindows.cpp
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,219 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -172,6 +172,11 @@ index 0000000000000000000000000000000000000000..6db110d5fe39151786d9e3135ebc5ced
 +
 +    if (byPosition.count == 1)
 +    {
++        // The title can lag behind, unless it's on another window
++        if (byPositionAndTitle.count == 0 && bySizeAndTitle.count > 0)
++        {
++            return {.kind = MatchKind::Ambiguous};
++        }
 +        return {.kind = MatchKind::Position, .id = byPosition.last};
 +    }
 +
@@ -203,11 +208,21 @@ index 0000000000000000000000000000000000000000..6db110d5fe39151786d9e3135ebc5ced
 +        return std::nullopt;
 +    }
 +
++    // Outside the page are the browser's own toolbars
++    const QRectF chatInPage(state.chat.topLeft() * state.dpr,
++                            state.chat.size() * state.dpr);
++    const QRectF page(QPointF(0, 0), state.page * state.dpr);
++    if (!page.adjusted(-SLACK, -SLACK, SLACK, SLACK).contains(chatInPage))
++    {
++        return std::nullopt;
++    }
++
 +    // Rounding the edges, not the size, keeps them where the page has them
-+    const auto left = qRound(origin->x() + state.chat.left() * state.dpr);
-+    const auto top = qRound(origin->y() + state.chat.top() * state.dpr);
-+    const auto right = qRound(origin->x() + state.chat.right() * state.dpr);
-+    const auto bottom = qRound(origin->y() + state.chat.bottom() * state.dpr);
++    const auto exact = chatInPage.translated(*origin);
++    const auto left = qRound(exact.left());
++    const auto top = qRound(exact.top());
++    const auto right = qRound(exact.right());
++    const auto bottom = qRound(exact.bottom());
 +    const QRect chat(left, top, right - left, bottom - top);
 +
 +    const auto allowed = window.frame.adjusted(-SLACK, -SLACK, SLACK, SLACK);
@@ -255,10 +270,10 @@ index 0000000000000000000000000000000000000000..6db110d5fe39151786d9e3135ebc5ced
 +}  // namespace chatterino
 diff --git a/src/util/BrowserWindows.hpp b/src/util/BrowserWindows.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c13d3c6002f9998892490cfa2a024dfb6407914d
+index 0000000000000000000000000000000000000000..9fc70f528d97a3d6909f0688393a2c6213915dee
 --- /dev/null
 +++ b/src/util/BrowserWindows.hpp
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,74 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -303,7 +318,8 @@ index 0000000000000000000000000000000000000000..c13d3c6002f9998892490cfa2a024dfb
 +    Position,
 +    /// The title decided
 +    Title,
-+    /// Several windows fit equally well
++    /// Several windows fit equally well, or the position fits one window and
++    /// the title another
 +    Ambiguous,
 +};
 +
@@ -334,10 +350,10 @@ index 0000000000000000000000000000000000000000..c13d3c6002f9998892490cfa2a024dfb
 +}  // namespace chatterino
 diff --git a/src/util/StreamState.cpp b/src/util/StreamState.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c8ec95b4265f5c82076c6f08f1823c189841af2
+index 0000000000000000000000000000000000000000..53e5e078b67d7d87b811c6fd92096015d1d9aac9
 --- /dev/null
 +++ b/src/util/StreamState.cpp
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,221 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -496,6 +512,11 @@ index 0000000000000000000000000000000000000000..4c8ec95b4265f5c82076c6f08f1823c1
 +    {
 +        return std::nullopt;
 +    }
++    // There's nothing to show without a channel
++    if (show.toBool() && channel->isEmpty())
++    {
++        return std::nullopt;
++    }
 +
 +    std::optional<QPointF> pageScreen;
 +    if (browser == BrowserKind::Firefox || pageObject.contains("screenX"_L1) ||
@@ -634,10 +655,10 @@ index f6617429beba3eb428d650949479343c03b3c8bc..da979f8cff4688a321803ccba5075689
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
 diff --git a/tests/src/BrowserWindows.cpp b/tests/src/BrowserWindows.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9d07c5412
+index 0000000000000000000000000000000000000000..8c6921b2dc2d274f0ae5fe6d036bf60627e584bc
 --- /dev/null
 +++ b/tests/src/BrowserWindows.cpp
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,451 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -824,6 +845,7 @@ index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9
 +{
 +    auto state = page(BrowserKind::Firefox, {60, 20, 1200, 800});
 +    state.pageScreen = {68, 113};
++    state.page = {1184, 699};
 +    state.chat = {0, 50, 200, 300};
 +    const auto window = firefox(1, {60, 20, 1200, 800});
 +    EXPECT_EQ(chatOnScreen(state, window), QRect(68, 163, 200, 300));
@@ -838,6 +860,7 @@ index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9
 +    // At 150% scaling. (40 + 10) * 1.5 = 75, (80 + 50) * 1.5 = 195
 +    auto state = page(BrowserKind::Firefox, {40, 20, 800, 600}, 1.5);
 +    state.pageScreen = {40, 80};
++    state.page = {789, 540};
 +    state.chat = {10, 50, 200, 300};
 +    EXPECT_EQ(chatOnScreen(state, firefox(1, {60, 30, 1200, 900})),
 +              QRect(75, 195, 300, 450));
@@ -906,6 +929,7 @@ index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9
 +    // Firefox at 125%: -1920 / 1.25 = -1536, -400 / 1.25 = -320
 +    auto state = page(BrowserKind::Firefox, {-1536, -320, 960, 640}, 1.25);
 +    state.pageScreen = {-1528, -240};
++    state.page = {944, 552};
 +    state.chat = {0, 40, 240, 480};
 +    const auto left = firefox(1, {-1920, -400, 1200, 800});
 +    const auto mirrored = firefox(2, {1920, 400, 1200, 800});
@@ -944,6 +968,61 @@ index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9
 +                MatchKind::None, 0);
 +}
 +
++TEST(BrowserWindows, PositionAndTitleOnDifferentWindowsIsAmbiguous)
++{
++    // Both at 150%. The page is in the first one, but reports the position
++    // that the second one has: 2980 / 1.5 = 1986.7
++    const auto state = page(BrowserKind::Chromium, {1987, 100, 1000, 600});
++    const auto right = edge(1, {2020, 150, 1500, 900}, 1.5);
++    const auto other = edge(2, {2980, 150, 1500, 900}, 1.5,
++                            "xqc - Twitch - Personal - Microsoft Edge");
++    expectMatch(state, {right, other}, MatchKind::Ambiguous, 0);
++    expectMatch(state, {other, right}, MatchKind::Ambiguous, 0);
++
++    // If no other window has the title, it's only late
++    expectMatch(state, {other}, MatchKind::Position, 2);
++    // A window of another size is no better
++    const auto narrow = edge(3, {2020, 150, 900, 900}, 1.5);
++    expectMatch(state, {other, narrow}, MatchKind::Position, 2);
++
++    // With the title on both, the position decides
++    const auto sameTitle = edge(2, {2980, 150, 1500, 900}, 1.5);
++    expectMatch(state, {right, sameTitle}, MatchKind::Position, 2);
++}
++
++TEST(BrowserWindows, ChatOutsideThePageGivesNothing)
++{
++    // The frame has space for the chat on every side of the page
++    const auto window = firefox(1, {60, 20, 1200, 800});
++    const auto chatAt = [&](QRectF chat) {
++        auto state = page(BrowserKind::Firefox, {60, 20, 1200, 800});
++        state.pageScreen = {68, 113};
++        state.page = {1000, 600};
++        state.chat = chat;
++        return chatOnScreen(state, window);
++    };
++
++    // Over the browser's toolbar
++    EXPECT_EQ(chatAt({0, -60, 200, 300}), std::nullopt);
++
++    // 4 pixels outside are fine
++    EXPECT_EQ(chatAt({-4, -4, 1008, 608}), QRect(64, 109, 1008, 608));
++    // 5 on one side are not
++    EXPECT_EQ(chatAt({-5, 100, 200, 300}), std::nullopt);
++    EXPECT_EQ(chatAt({100, -5, 200, 300}), std::nullopt);
++    EXPECT_EQ(chatAt({805, 100, 200, 300}), std::nullopt);
++    EXPECT_EQ(chatAt({100, 305, 200, 300}), std::nullopt);
++
++    // These are physical pixels: at 200%, 2 of the page's are 4
++    auto zoomed = page(BrowserKind::Firefox, {30, 10, 600, 400}, 2);
++    zoomed.pageScreen = {40, 60};
++    zoomed.page = {500, 300};
++    zoomed.chat = {0, -2, 100, 200};
++    EXPECT_EQ(chatOnScreen(zoomed, window), QRect(80, 116, 200, 400));
++    zoomed.chat = {0, -2.5, 100, 200};
++    EXPECT_EQ(chatOnScreen(zoomed, window), std::nullopt);
++}
++
 +TEST(BrowserWindows, ChatOutsideTheWindowGivesNothing)
 +{
 +    // The frame goes from 60 to 1260 and from 20 to 820
@@ -951,6 +1030,8 @@ index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9
 +    const auto chatAt = [&](QRectF chat) {
 +        auto state = page(BrowserKind::Firefox, {60, 20, 1200, 800});
 +        state.pageScreen = {0, 0};
++        // So big that only the frame limits the chat
++        state.page = {3000, 2000};
 +        state.chat = chat;
 +        return chatOnScreen(state, window);
 +    };
@@ -1031,10 +1112,10 @@ index 0000000000000000000000000000000000000000..a8a3ee830a43a426afaa0e5d8c8b13f9
 +}
 diff --git a/tests/src/StreamState.cpp b/tests/src/StreamState.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ff607e4d7b84cc215a5a1e733e173a72f42b75c
+index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fcde7d0c51
 --- /dev/null
 +++ b/tests/src/StreamState.cpp
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,356 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -1201,9 +1282,17 @@ index 0000000000000000000000000000000000000000..7ff607e4d7b84cc215a5a1e733e173a7
 +
 +TEST(StreamState, NullChannelIsEmpty)
 +{
-+    const auto state = parseStreamState(changed("channel", QJsonValue::Null));
++    const auto json = changed("channel", QJsonValue::Null);
++    const auto state = parseStreamState(changed("show", false, json));
 +    ASSERT_TRUE(state.has_value());
 +    EXPECT_EQ(state->channel, "");
++}
++
++TEST(StreamState, RefusesToShowWithoutAChannel)
++{
++    // `show` is true in the valid message
++    EXPECT_EQ(errorOf(changed("channel", QJsonValue::Null)),
++              StateError::Malformed);
 +}
 +
 +TEST(StreamState, LowercasesTheChannel)
@@ -1328,6 +1417,31 @@ index 0000000000000000000000000000000000000000..7ff607e4d7b84cc215a5a1e733e173a7
 +    EXPECT_EQ(errorOf(changed("window.x", -32000 / 0.3)), std::nullopt);
 +    EXPECT_EQ(errorOf(changed("page.dpr", 0.25)), std::nullopt);
 +    EXPECT_EQ(errorOf(changed("page.dpr", 25)), std::nullopt);
++}
++
++TEST(StreamState, NumbersUpToTheLimits)
++{
++    for (const auto &field : NUMBERS)
++    {
++        if (field == "page.dpr")
++        {
++            continue;
++        }
++        const auto isSize = field.endsWith("width") || field.endsWith("height");
++        const double min = isSize ? 0 : -1'000'000;
++
++        EXPECT_EQ(errorOf(changed(field, 1'000'000)), std::nullopt) << field;
++        EXPECT_EQ(errorOf(changed(field, 1'000'000.5)), StateError::Malformed)
++            << field;
++        EXPECT_EQ(errorOf(changed(field, min)), std::nullopt) << field;
++        EXPECT_EQ(errorOf(changed(field, min - 0.5)), StateError::Malformed)
++            << field;
++    }
++
++    EXPECT_EQ(errorOf(changed("page.dpr", 50)), std::nullopt);
++    EXPECT_EQ(errorOf(changed("page.dpr", 50.01)), StateError::Malformed);
++    EXPECT_EQ(errorOf(changed("page.dpr", 0.1)), std::nullopt);
++    EXPECT_EQ(errorOf(changed("page.dpr", 0.09)), StateError::Malformed);
 +}
 +
 +TEST(StreamState, LimitsTheTab)
