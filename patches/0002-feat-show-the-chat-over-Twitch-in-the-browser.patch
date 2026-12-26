@@ -9,8 +9,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/Application.hpp                       |    2 +
  src/CMakeLists.txt                        |   16 +
  src/singletons/Settings.hpp               |    8 +
- src/singletons/StreamOverlays.cpp         |  549 +++++
- src/singletons/StreamOverlays.hpp         |  121 +
+ src/singletons/StreamOverlays.cpp         |  571 +++++
+ src/singletons/StreamOverlays.hpp         |  122 +
  src/singletons/StreamTracker.cpp          |  747 ++++++
  src/singletons/StreamTracker.hpp          |  186 ++
  src/singletons/UserscriptServer.cpp       |  367 +++
@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/util/BrowserWindows.hpp               |   79 +
  src/util/StreamState.cpp                  |  220 ++
  src/util/StreamState.hpp                  |   62 +
- src/widgets/StreamOverlay.cpp             |  787 +++++++
+ src/widgets/StreamOverlay.cpp             |  792 +++++++
  src/widgets/StreamOverlay.hpp             |  117 +
  src/widgets/buttons/Button.cpp            |    3 +-
  src/widgets/dialogs/EmotePopup.cpp        |   26 +-
@@ -43,11 +43,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 +++++++++
  tests/src/StreamOverlayApplication.hpp    |  170 ++
- tests/src/StreamOverlays.cpp              |  730 ++++++
+ tests/src/StreamOverlays.cpp              |  790 +++++++
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 11611 insertions(+), 7 deletions(-)
+ 42 files changed, 11699 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -210,10 +210,10 @@ index 02da2e7cf90e43150d1e111fc711c68af7874ed3..f6cffe58da678b3f691464c9735619fb
          "/misc/extension/customManifestPath",
 diff --git a/src/singletons/StreamOverlays.cpp b/src/singletons/StreamOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26548c58e0
+index 0000000000000000000000000000000000000000..19ac1aedb4fbdd80283068076ea7dde25008e35e
 --- /dev/null
 +++ b/src/singletons/StreamOverlays.cpp
-@@ -0,0 +1,549 @@
+@@ -0,0 +1,571 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -238,6 +238,10 @@ index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26
 +#include <chrono>
 +#include <tuple>
 +#include <utility>
++
++#ifdef USEWINSDK
++#    include <Windows.h>
++#endif
 +
 +namespace {
 +
@@ -270,6 +274,22 @@ index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26
 +    {
 +        twitch->setWatchingChannel(channel);
 +    }
++}
++
++/// Whether nothing can return into an overlay anymore
++bool canDeleteOverlays()
++{
++#ifdef USEWINSDK
++    // Another thread waits for an answer to a message, for example at log-off
++    if (InSendMessage())
++    {
++        return false;
++    }
++#endif
++    // While something is dragged out of an overlay, Windows runs a loop that
++    // canDeleteWindows() can't see
++    return StreamOverlay::canDeleteWindows() &&
++           QGuiApplication::mouseButtons() == Qt::NoButton;
 +}
 +
 +}  // namespace
@@ -405,7 +425,7 @@ index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26
 +    // Qt tells that the application quits before it ends the event loops of
 +    // dialogs, and when the user logs off, at any moment. The dialogs are on
 +    // the stack, but belong to the overlays.
-+    if (overlays->busy_ > 0 || !StreamOverlay::canDeleteWindows())
++    if (overlays->busy_ > 0 || !canDeleteOverlays())
 +    {
 +        std::ignore = overlays.release();
 +    }
@@ -451,6 +471,11 @@ index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26
 +
 +std::unique_ptr<OverlayView> StreamOverlays::makeView(WindowId id)
 +{
++    if (this->isQuitting_)
++    {
++        // The services that a window needs could be gone already
++        return nullptr;
++    }
 +    return std::make_unique<View>(*this, id);
 +}
 +
@@ -750,10 +775,7 @@ index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26
 +
 +void StreamOverlays::deleteRetired()
 +{
-+    // While something is dragged out of an overlay, Windows runs a loop that
-+    // canDeleteWindows() can't see, and that returns into the overlay too
-+    if (!StreamOverlay::canDeleteWindows() ||
-+        QGuiApplication::mouseButtons() != Qt::NoButton)
++    if (!canDeleteOverlays())
 +    {
 +        this->deleteTimer_.start(RETRY_BUSY);
 +        return;
@@ -765,10 +787,10 @@ index 0000000000000000000000000000000000000000..4540499a18024cbefa64373f114f9f26
 +}  // namespace chatterino
 diff --git a/src/singletons/StreamOverlays.hpp b/src/singletons/StreamOverlays.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..ec48d84824ad561b5a47388c591c18eaf93935ef
+index 0000000000000000000000000000000000000000..cf86983821d7ae41806948c2c9963905a1f2909a
 --- /dev/null
 +++ b/src/singletons/StreamOverlays.hpp
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,122 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -831,8 +853,9 @@ index 0000000000000000000000000000000000000000..ec48d84824ad561b5a47388c591c18ea
 +    /// Tests replace this
 +    virtual std::vector<BrowserWindow> browserWindows();
 +
-+    /// When the view is deleted, its overlay is hidden at once, but deleted
-+    /// only when no menu or dialog can return into it anymore
++    /// Null once the application quits. When the view is deleted, its overlay
++    /// is hidden at once, but deleted only when nothing can return into it
++    /// anymore.
 +    std::unique_ptr<OverlayView> makeView(WindowId id);
 +
 +private:
@@ -3555,10 +3578,10 @@ index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc
 +}  // namespace chatterino
 diff --git a/src/widgets/StreamOverlay.cpp b/src/widgets/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..34ee2248770c16187cb3dbc742837f58c423cd6e
+index 0000000000000000000000000000000000000000..18e0b18b6f1ef6d70d424f2e166babe826d11fce
 --- /dev/null
 +++ b/src/widgets/StreamOverlay.cpp
-@@ -0,0 +1,787 @@
+@@ -0,0 +1,792 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -4190,6 +4213,11 @@ index 0000000000000000000000000000000000000000..34ee2248770c16187cb3dbc742837f58
 +    // This loses text in popups. lockChannel() makes it practically impossible
 +    // to get here.
 +    this->putAway(*it, true);
++    if (isAppAboutToQuit())
++    {
++        // As in switchTo()
++        return;
++    }
 +    const auto text = split->getInput().getInputText();
 +    *it = this->makeEntry(it->channel);
 +    it->split->getInput().insertText(text);
@@ -7584,10 +7612,10 @@ index 0000000000000000000000000000000000000000..bbcb0f9ef204904952d1318db9a5c6a3
 +}  // namespace chatterino::overlay_test
 diff --git a/tests/src/StreamOverlays.cpp b/tests/src/StreamOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b37702d7d0398d6cbe56fe488f0ec7cba2f90bf
+index 0000000000000000000000000000000000000000..df10ff9596e75c2180028591c0334e359921ccfe
 --- /dev/null
 +++ b/tests/src/StreamOverlays.cpp
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,790 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -7611,8 +7639,10 @@ index 0000000000000000000000000000000000000000..1b37702d7d0398d6cbe56fe488f0ec7c
 +#include <QStringList>
 +#include <QTcpServer>
 +#include <QTcpSocket>
++#include <QTest>
 +#include <QThread>
 +#include <QTimer>
++#include <QWidget>
 +
 +#include <algorithm>
 +#include <chrono>
@@ -7643,19 +7673,21 @@ index 0000000000000000000000000000000000000000..1b37702d7d0398d6cbe56fe488f0ec7c
 +    }
 +};
 +
-+/// Calls a function while the first overlay is being shown
++/// Calls a function while the first overlay is being shown, or hidden
 +class WhileShowing : public QObject
 +{
 +public:
-+    explicit WhileShowing(std::function<void()> callback)
++    explicit WhileShowing(std::function<void()> callback,
++                          QEvent::Type type = QEvent::Show)
 +        : callback_(std::move(callback))
++        , type_(type)
 +    {
 +        qApp->installEventFilter(this);
 +    }
 +
 +    bool eventFilter(QObject *object, QEvent *event) override
 +    {
-+        if (event->type() == QEvent::Show &&
++        if (event->type() == this->type_ &&
 +            qobject_cast<StreamOverlay *>(object) != nullptr)
 +        {
 +            qApp->removeEventFilter(this);
@@ -7666,6 +7698,7 @@ index 0000000000000000000000000000000000000000..1b37702d7d0398d6cbe56fe488f0ec7c
 +
 +private:
 +    std::function<void()> callback_;
++    QEvent::Type type_;
 +};
 +
 +/// Everything here is in one thread, so nothing may block
@@ -8314,6 +8347,61 @@ index 0000000000000000000000000000000000000000..1b37702d7d0398d6cbe56fe488f0ec7c
 +    this->expectDead(*old);
 +    EXPECT_EQ(1U, allOverlays().size());
 +    EXPECT_NE("a", this->watchedChannel());
++
++    delete old.data();
++    EXPECT_TRUE(allOverlays().empty());
++}
++
++TEST_F(StreamOverlaysTest, QuittingWhileATabMovesToAnotherWindow)
++{
++    this->create();
++    this->showA();
++    const QPointer<StreamOverlays> old = this->overlays.get();
++    this->overlays->windows.push_back(
++        firefox(2, "a - Twitch - Firefox", {1000, 0}));
++
++    // The chat is hidden in the first window before the second one gets one
++    bool wasCalled = false;
++    WhileShowing filter(
++        [&] {
++            wasCalled = true;
++            StreamOverlays::quit(std::move(this->overlays));
++        },
++        QEvent::Hide);
++    for (const int seq : {2, 3})
++    {
++        EXPECT_FALSE(wasCalled);
++        this->send(
++            {.tab = "t1", .seq = seq, .channel = "a", .position = {1000, 0}});
++    }
++    EXPECT_TRUE(wasCalled);
++
++    ASSERT_FALSE(old.isNull());
++    this->expectDead(*old);
++    EXPECT_EQ(1U, allOverlays().size());
++
++    delete old.data();
++    EXPECT_TRUE(allOverlays().empty());
++}
++
++TEST_F(StreamOverlaysTest, QuittingWhileAMouseButtonIsPressed)
++{
++    this->create();
++    const QPointer<StreamOverlay> overlay = this->showA();
++    ASSERT_FALSE(overlay.isNull());
++    const QPointer<StreamOverlays> old = this->overlays.get();
++
++    // Something could be dragged out of the overlay
++    QWidget other;
++    other.show();
++    QTest::mousePress(&other, Qt::LeftButton);
++    ASSERT_EQ(Qt::LeftButton, QGuiApplication::mouseButtons());
++    StreamOverlays::quit(std::move(this->overlays));
++    ASSERT_FALSE(old.isNull());
++    this->expectDead(*old);
++    EXPECT_FALSE(overlay.isNull());
++    QTest::mouseRelease(&other, Qt::LeftButton);
++    ASSERT_EQ(Qt::NoButton, QGuiApplication::mouseButtons());
 +
 +    delete old.data();
 +    EXPECT_TRUE(allOverlays().empty());
