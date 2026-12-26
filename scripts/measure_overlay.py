@@ -59,38 +59,81 @@ def test_dialog(stage):
 
 
 def test_order(stage):
-    """How long the browser takes to come along, and what makes it"""
-    page, overlay = stage.begin()
-    left, top, right, bottom = desktop.rect(overlay)
-    lower = page.hwnd
-    for name, more in (("nothing", None), ("nothing", None), ("async", 0x4000),
-                       ("sync", 0), ("not sending", 0x400)):
-        page.repeat()
-        with test_overlay.other_window(
-                (left - 500, top + 50, left + 100, bottom - 100)) as other:
-            names = {overlay: "chat", lower: "browser", other: "other"}
+    """What decides whether the browser comes along"""
+    import ctypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindow.restype = ctypes.c_void_p
+    user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.SetWindowPos.argtypes = [ctypes.c_void_p] * 2 + [
+        ctypes.c_int] * 4 + [ctypes.c_uint]
 
-            def order():
-                return [names[hwnd] for hwnd in desktop.visible_windows()
-                        if hwnd in names]
+    def chain(names):
+        """All windows from the first to the last one with a name"""
+        hwnd, found = user32.GetWindow(names["any"], 0), []
+        while hwnd:
+            name = names.get(hwnd)
+            if name or found:
+                owner = user32.GetWindow(hwnd, 4)
+                found.append(name or "%s%s%s" % (
+                    desktop.class_name(hwnd),
+                    "" if user32.IsWindowVisible(ctypes.c_void_p(hwnd))
+                    else " hidden",
+                    f" of {names.get(owner, 'another')}" if owner else ""))
+            if name == "browser":
+                break
+            hwnd = user32.GetWindow(hwnd, 2)
+        return found
 
+    click = desktop.click
+    for clicked_first in (False, True, False, True):
+        if not clicked_first:
+            desktop.click = lambda x, y: None
+        page, overlay = stage.begin()
+        desktop.click = click
+        print("  browser clicked:", clicked_first, "in front:",
+              user32.GetForegroundWindow() == page.hwnd)
+        left, top, right, bottom = desktop.rect(overlay)
+        area = (left - 500, top + 50, left + 100, bottom - 100)
+        for name in ("message before", "none before", "sync", "no changing",
+                     "defer", "top"):
             page.repeat()
-            time.sleep(1)
-            with desktop.Watcher(order) as watcher:
-                clicked = time.monotonic()
-                stage.click_input(overlay)
-                time.sleep(2.2)
-                second = time.monotonic()
-                if more is None:
+            with test_overlay.other_window(area) as other:
+                names = {overlay: "chat", page.hwnd: "browser",
+                         other: "other", "any": page.hwnd}
+                if name == "message before":
                     page.repeat()
+                    time.sleep(0.5)
+                before = chain(names)
+                stage.click_input(overlay)
+                time.sleep(0.5)
+                after = chain(names)
+                print(f"    {name}: {before} -> {after}")
+                ctypes.set_last_error(0)
+                if name in ("sync", "no changing"):
+                    result = user32.SetWindowPos(
+                        page.hwnd, overlay, 0, 0, 0, 0,
+                        0x13 if name == "sync" else 0x413)
+                elif name == "top":
+                    result = user32.SetWindowPos(page.hwnd, 0, 0, 0, 0, 0,
+                                                 0x13)
+                elif name == "defer":
+                    user32.BeginDeferWindowPos.restype = ctypes.c_void_p
+                    user32.DeferWindowPos.restype = ctypes.c_void_p
+                    user32.DeferWindowPos.argtypes = [ctypes.c_void_p] * 3 + [
+                        ctypes.c_int] * 4 + [ctypes.c_uint]
+                    user32.EndDeferWindowPos.argtypes = [ctypes.c_void_p]
+                    result = user32.EndDeferWindowPos(user32.DeferWindowPos(
+                        user32.BeginDeferWindowPos(1), page.hwnd, overlay,
+                        0, 0, 0, 0, 0x13))
                 else:
-                    print("  returned", desktop.user32.SetWindowPos(
-                        lower, overlay, 0, 0, 0, 0, 0x13 | more))
-                time.sleep(1)
-            print(f"  {name} {second - clicked:.2f} s after the click:",
-                  [(round(at - clicked, 2), value)
-                   for at, value in watcher.log])
-        time.sleep(0.5)
+                    continue
+                error = ctypes.get_last_error()
+                now = chain(names)
+                time.sleep(0.5)
+                print(f"      result {result}, error {error}: {now} -> "
+                      f"{chain(names)}")
+        stage.quit()
 
 
 test_overlay.TESTS = [test_order]

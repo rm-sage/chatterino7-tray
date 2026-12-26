@@ -1,4 +1,2 @@
 51999826540
 measure_overlay
-test_overlay --scale 150
-test_overlay --only drag --scale 100
