@@ -321,7 +321,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: minimal
         run: |
-          filter='StreamState*:BrowserWindows*:UserscriptServer*:StreamTracker*:StreamOverlayTest*:StreamOverlaysTest*:SplitInput*:Updates.*'
+          filter='StreamState*:BrowserWindows*:BrowserMonitor*:UserscriptServer*:StreamTracker*:StreamOverlayTest*:StreamOverlaysTest*:SplitInput*:Updates.*'
           IFS=: read -ra patterns <<< "$filter"
           # Ours in upstream's SplitInput.cpp, where they could get lost alone
           our_tests='CompletionTest.BlockedSendKeepsTheText

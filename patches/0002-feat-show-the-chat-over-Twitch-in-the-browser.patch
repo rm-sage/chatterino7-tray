@@ -37,7 +37,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/splits/SplitHeader.cpp        |    7 +
  src/widgets/splits/SplitInput.cpp         |   51 +-
  src/widgets/splits/SplitInput.hpp         |   17 +
- tests/CMakeLists.txt                      |    7 +
+ tests/CMakeLists.txt                      |    8 +
+ tests/src/BrowserMonitor.cpp              |  173 ++
  tests/src/BrowserWindows.cpp              |  478 ++++
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 +++++++++
@@ -46,7 +47,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 41 files changed, 11103 insertions(+), 7 deletions(-)
+ 42 files changed, 11277 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -63,6 +64,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 src/widgets/StreamOverlay.hpp
  create mode 100644 src/widgets/helper/OverlayPlacement.cpp
  create mode 100644 src/widgets/helper/OverlayPlacement.hpp
+ create mode 100644 tests/src/BrowserMonitor.cpp
  create mode 100644 tests/src/BrowserWindows.cpp
  create mode 100644 tests/src/StreamOverlay.cpp
  create mode 100644 tests/src/StreamOverlayApplication.hpp
@@ -5057,13 +5059,14 @@ index c36c7d3940c3d39aa05bb48183221dcec5ed3b9e..fff2602ca33339870cf84dbdd6706501
      pajlada::Signals::NoArgSignal selectionChanged;
      pajlada::Signals::NoArgSignal historySearchStateChanged;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index f6617429beba3eb428d650949479343c03b3c8bc..43e16f02420ecefd63311618e74475803b5cc7c0 100644
+index f6617429beba3eb428d650949479343c03b3c8bc..062dac3ebe4c49aada507ccf9dd9ee45fc3b5e9c 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -59,6 +59,13 @@ set(test_SOURCES
+@@ -59,6 +59,14 @@ set(test_SOURCES
      ${CMAKE_CURRENT_LIST_DIR}/src/EventSubMessages.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/WebSocketPool.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/NativeMessaging.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/src/BrowserMonitor.cpp
 +    ${CMAKE_CURRENT_LIST_DIR}/src/BrowserWindows.cpp
 +    ${CMAKE_CURRENT_LIST_DIR}/src/StreamOverlay.cpp
 +    ${CMAKE_CURRENT_LIST_DIR}/src/StreamOverlayApplication.hpp
@@ -5074,6 +5077,185 @@ index f6617429beba3eb428d650949479343c03b3c8bc..43e16f02420ecefd63311618e7447580
      ${CMAKE_CURRENT_LIST_DIR}/src/NotificationController.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/ImageUploader.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
+diff --git a/tests/src/BrowserMonitor.cpp b/tests/src/BrowserMonitor.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..fabdf06523aa8bbd5f723e6fea4e5d119e627e9e
+--- /dev/null
++++ b/tests/src/BrowserMonitor.cpp
+@@ -0,0 +1,173 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "util/BrowserMonitor.hpp"
++
++#ifdef USEWINSDK
++
++#    include "mocks/BaseApplication.hpp"
++#    include "singletons/Settings.hpp"
++#    include "Test.hpp"
++
++#    include <QCoreApplication>
++#    include <QDeadlineTimer>
++#    include <QProcess>
++#    include <QString>
++#    include <QStringList>
++#    include <QThread>
++#    include <Windows.h>
++
++#    include <algorithm>
++#    include <chrono>
++#    include <functional>
++#    include <optional>
++#    include <vector>
++
++using namespace chatterino;
++using namespace std::chrono_literals;
++
++namespace {
++
++bool pumpUntil(const std::function<bool()> &condition,
++               std::chrono::milliseconds timeout = 10s)
++{
++    const QDeadlineTimer deadline(timeout);
++    while (!condition())
++    {
++        if (deadline.hasExpired())
++        {
++            return false;
++        }
++        QCoreApplication::processEvents();
++        QThread::msleep(5);
++    }
++    return true;
++}
++
++}  // namespace
++
++/// The unit tests have no native windows, but this only needs one of another
++/// program
++TEST(BrowserMonitorTest, FollowsAWindow)
++{
++    mock::BaseApplication app;
++    auto &isAnyProgram = app.settings.attachExtensionToAnyProcess;
++    isAnyProgram.setValue(false);
++
++    std::optional<BrowserWindow> moved;
++    QStringList titles;
++    std::vector<WindowId> minimized;
++    std::vector<WindowId> closed;
++    BrowserMonitor monitor(BrowserMonitor::Events{
++        .moved =
++            [&](const BrowserWindow &window) {
++                moved = window;
++            },
++        .titleChanged =
++            [&](WindowId /*id*/, const QString &title) {
++                titles.append(title);
++            },
++        .minimized =
++            [&](WindowId id) {
++                minimized.push_back(id);
++            },
++        .closed =
++            [&](WindowId id) {
++                closed.push_back(id);
++            },
++        .reordered = [] {},
++    });
++
++    const QString title("Chatterino BrowserMonitorTest");
++    QProcess process;
++    process.start(
++        "powershell.exe",
++        {"-NoProfile", "-NonInteractive", "-Command",
++         "Add-Type -AssemblyName System.Windows.Forms;"
++         "$form = New-Object System.Windows.Forms.Form;"
++         "$form.Text = '" +
++             title +
++             "';"
++             "[System.Windows.Forms.Application]::Run($form)"});
++    HWND hwnd = nullptr;
++    ASSERT_TRUE(pumpUntil(
++        [&] {
++            hwnd = FindWindowW(nullptr,
++                               reinterpret_cast<LPCWSTR>(title.utf16()));
++            return hwnd != nullptr && IsWindowVisible(hwnd);
++        },
++        60s));
++    const auto id = reinterpret_cast<WindowId>(hwnd);
++    const auto find = [&]() -> std::optional<BrowserWindow> {
++        const auto windows = monitor.windows();
++        const auto it = std::ranges::find(windows, id, &BrowserWindow::id);
++        return it == windows.end() ? std::nullopt : std::optional(*it);
++    };
++
++    // It isn't a browser
++    EXPECT_FALSE(find().has_value());
++    isAnyProgram.setValue(true);
++    const auto window = find();
++    isAnyProgram.setValue(false);
++    ASSERT_TRUE(window.has_value());
++    EXPECT_EQ(title, window->title);
++    EXPECT_EQ(BrowserKind::Firefox, window->browser);
++    EXPECT_FALSE(window->minimized);
++    EXPECT_FALSE(window->maximized);
++    EXPECT_FALSE(window->frame.isEmpty());
++    EXPECT_TRUE(window->rect.contains(window->frame));
++    EXPECT_GE(window->scale, 1);
++
++    SetWindowTextW(hwnd, L"Another title");
++    EXPECT_TRUE(pumpUntil([&] {
++        return titles.contains("Another title");
++    }));
++
++    // Also if a list had the new title before the event came
++    SetWindowTextW(hwnd, L"Third title");
++    EXPECT_EQ("Third title", find()->title);
++    SetWindowTextW(hwnd, L"Another title");
++    titles.clear();
++    EXPECT_TRUE(pumpUntil([&] {
++        return !titles.empty();
++    }));
++    EXPECT_EQ("Another title", titles.back());
++
++    const auto place = window->rect.translated(30, 40);
++    SetWindowPos(hwnd, nullptr, place.x(), place.y(), 0, 0,
++                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++    EXPECT_TRUE(pumpUntil([&] {
++        return moved && moved->rect == place &&
++               moved->frame == window->frame.translated(30, 40);
++    }));
++
++    ShowWindow(hwnd, SW_MINIMIZE);
++    EXPECT_TRUE(pumpUntil([&] {
++        return !minimized.empty() && moved->minimized;
++    }));
++    EXPECT_EQ(std::vector{id}, minimized);
++    ASSERT_TRUE(find().has_value());
++    EXPECT_TRUE(find()->minimized);
++
++    ShowWindow(hwnd, SW_RESTORE);
++    EXPECT_TRUE(pumpUntil([&] {
++        return !moved->minimized && moved->rect == place;
++    }));
++
++    EXPECT_TRUE(closed.empty());
++    PostMessageW(hwnd, WM_CLOSE, 0, 0);
++    EXPECT_TRUE(pumpUntil([&] {
++        return !closed.empty();
++    }));
++    EXPECT_FALSE(find().has_value());
++    pumpUntil(
++        [] {
++            return false;
++        },
++        50ms);
++    EXPECT_EQ(std::vector{id}, closed);
++    EXPECT_TRUE(process.waitForFinished());
++}
++
++#endif
 diff --git a/tests/src/BrowserWindows.cpp b/tests/src/BrowserWindows.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..246473c38505c13e62dc53020a7e6edb3d5945d5
