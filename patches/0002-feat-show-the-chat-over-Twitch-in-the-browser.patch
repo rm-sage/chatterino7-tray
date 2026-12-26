@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/helper/OverlayPlacement.hpp |   44 +
  src/widgets/splits/Split.cpp            |   18 +
  src/widgets/splits/Split.hpp            |    4 +
- src/widgets/splits/SplitHeader.cpp      |    6 +
+ src/widgets/splits/SplitHeader.cpp      |    7 +
  src/widgets/splits/SplitInput.cpp       |   51 +-
  src/widgets/splits/SplitInput.hpp       |   17 +
  tests/CMakeLists.txt                    |    5 +
@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp               |  356 ++++
  tests/src/StreamTracker.cpp             | 2496 +++++++++++++++++++++++
  tests/src/UserscriptServer.cpp          | 1084 ++++++++++
- 31 files changed, 9170 insertions(+), 7 deletions(-)
+ 31 files changed, 9171 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamTracker.cpp
  create mode 100644 src/singletons/StreamTracker.hpp
  create mode 100644 src/singletons/UserscriptServer.cpp
@@ -3519,10 +3519,18 @@ index cc877d15ac457e510ced6dec11ecd6db85f099cf..38fbcad2f08bc7d17b06380a274af064
      bool moderationMode_{};
      bool isTopRightSplit_{};
 diff --git a/src/widgets/splits/SplitHeader.cpp b/src/widgets/splits/SplitHeader.cpp
-index 23a5e8c85aac0aade17a70a67b5f09afa7572a61..4bd8310e76707326e41e76cfcbfe060d3b3e54f2 100644
+index 23a5e8c85aac0aade17a70a67b5f09afa7572a61..978bd309004dfb36d9f156623204444827f63d0c 100644
 --- a/src/widgets/splits/SplitHeader.cpp
 +++ b/src/widgets/splits/SplitHeader.cpp
-@@ -794,6 +794,10 @@ std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()
+@@ -36,6 +36,7 @@
+ #include "widgets/splits/PinnedMessageWidget.hpp"
+ #include "widgets/splits/Split.hpp"
+ #include "widgets/splits/SplitContainer.hpp"
++#include "widgets/splits/SplitInput.hpp"
+ #include "widgets/TooltipWidget.hpp"
+ 
+ #include <QDrag>
+@@ -794,6 +795,10 @@ std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()
      menu->addAction(this->modeActionSetFollowers);
  
      auto execCommand = [this](const QString &command) {
@@ -3533,7 +3541,7 @@ index 23a5e8c85aac0aade17a70a67b5f09afa7572a61..4bd8310e76707326e41e76cfcbfe060d
          auto text = getApp()->getCommands()->execCommand(
              command, this->split_->getSelectedChannel(), false);
          this->split_->getSelectedChannel()->sendMessage(text);
-@@ -1229,6 +1233,8 @@ void SplitHeader::mousePressEvent(QMouseEvent *event)
+@@ -1229,6 +1234,8 @@ void SplitHeader::mousePressEvent(QMouseEvent *event)
          case Qt::RightButton: {
              auto *menu = this->createMainMenu().release();
              menu->setAttribute(Qt::WA_DeleteOnClose);
