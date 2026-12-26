@@ -65,45 +65,28 @@ def test_order(stage):
     left, top, right, bottom = desktop.rect(overlay)
     flags = 0x13
     lower = page.hwnd
+    ways = {"nothing": None, "async": 0x4000, "sync": 0, "no owner": 0x4200,
+            "not sending": 0x4400, "not sending, sync": 0x400}
+    with page.repeating():
+        for name, more in ways.items():
+            with test_overlay.other_window(
+                    (left - 500, top + 50, left + 100, bottom - 100)) as other:
+                names = {overlay: "chat", lower: "browser", other: "other"}
 
-    def after_overlay(more):
-        return lambda: user32.SetWindowPos(lower, overlay, 0, 0, 0, 0,
-                                           flags | more)
+                def order():
+                    return [names[hwnd] for hwnd in desktop.visible_windows()
+                            if hwnd in names]
 
-    def top_then_overlay():
-        user32.SetWindowPos(lower, 0, 0, 0, 0, 0, flags)
-        time.sleep(0.2)
-        user32.SetWindowPos(overlay, 0, 0, 0, 0, 0, flags)
-
-    ways = {"async": after_overlay(0x4000), "sync": after_overlay(0),
-            "no owner": after_overlay(0x4200),
-            "not sending": after_overlay(0x4400),
-            "to the top": top_then_overlay}
-    with test_overlay.other_window(
-            (left - 500, top + 50, left + 100, bottom - 100)) as other:
-        with page.repeating():
-            names = {overlay: "chat", lower: "browser", other: "other"}
-
-            def order():
-                return [names[hwnd] for hwnd in desktop.visible_windows()
-                        if hwnd in names]
-
-            stage.click_input(overlay)
-            for i in range(6):
-                print("  after the click", order())
-                time.sleep(0.3)
-            for name, way in ways.items():
-                desktop.click(left - 100, (top + bottom) // 2)
-                time.sleep(0.5)
-                if order()[0] != "other":
-                    user32.SetForegroundWindow(other)
-                    time.sleep(0.5)
-                user32.SetWindowPos(overlay, 0, 0, 0, 0, 0, flags)
+                stage.click_input(overlay)
+                time.sleep(1)
                 before = order()
-                way()
+                if more is not None:
+                    user32.SetWindowPos(lower, overlay, 0, 0, 0, 0,
+                                        flags | more)
                 time.sleep(0.5)
                 print(f"  {name}: {before} -> {order()}")
+            time.sleep(0.5)
 
 
-test_overlay.TESTS = [test_order, test_cpu, test_dialog]
+test_overlay.TESTS = [test_order]
 test_overlay.main()

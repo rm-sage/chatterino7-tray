@@ -29,10 +29,6 @@ jobs:
         run: |
           pip install --require-hashes --only-binary :all: -r scripts/requirements.txt
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          # Firefox asks for a place in the taskbar, over the page
-          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
-          if (-not (Test-Path $key)) { New-Item $key | Out-Null }
-          Set-ItemProperty $key ToastEnabled 0 -Type DWord
       - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

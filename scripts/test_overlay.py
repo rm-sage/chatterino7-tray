@@ -70,6 +70,7 @@ def test_no_taskbar_icon(stage):
 
         menu = stage.open_menu(overlay)
         assert not desktop.in_taskbar(menu)
+        stage.click_input(overlay)
         desktop.press("ctrl", "e")
         wait_for("the emote menu closes",
                  lambda: not stage.window("Emotes in"), 5)
@@ -173,11 +174,12 @@ def test_changes_while_loading(stage):
 def test_two_windows_side_by_side(stage):
     stage.start_app()
     stage.start_browser()
-    stage.driver.set_window_rect(0, 0, 950, 900)
+    # In the lower right corner, Firefox asks for a place in the taskbar
+    stage.driver.set_window_rect(0, 0, 950, 820)
     first = stage.open("alpha")
     first.send()
     stage.driver.switch_to.new_window("window")
-    stage.driver.set_window_rect(960, 0, 950, 900)
+    stage.driver.set_window_rect(960, 0, 950, 820)
     second = stage.open("bravo")
     assert first.hwnd != second.hwnd
     stage.assert_covers(second, "second")
@@ -256,8 +258,9 @@ def test_other_window_stays_on_top(stage):
 def test_click_brings_the_browser_along(stage):
     page, overlay = stage.begin()
     left, top, right, bottom = desktop.rect(overlay)
-    with other_window((left - 500, top + 50, left + 100, bottom - 100)) as other:
-        with page.repeating():
+    area = (left - 500, top + 50, left + 100, bottom - 100)
+    with page.repeating():
+        with other_window(area) as other:
             stage.click_input(overlay)
             time.sleep(0.5)
             order = [hwnd for hwnd in desktop.visible_windows()

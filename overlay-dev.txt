@@ -2,11 +2,4 @@
 measure_overlay
 test_overlay --only taskbar
 test_overlay --only side
-test_overlay --only click_brings
-test_overlay --only drag
-test_overlay --only maximize
-test_overlay --only quit
-test_overlay --only closed_quickly
-test_overlay --only real_userscript
 test_overlay --scale 150
-

@@ -212,7 +212,8 @@ class Stage:
     def start_browser(self, zoom=None, prefs={}):
         self.close_browser()
         self.driver = getattr(browsers, self.browser)(prefs, zoom)
-        self.driver.set_window_rect(60, 40, 1100, 800)
+        height = 800 if self.scale == 1 else 600
+        self.driver.set_window_rect(60, 40, 1100, height)
 
     def close_browser(self):
         pages, self.pages = self.pages, []
