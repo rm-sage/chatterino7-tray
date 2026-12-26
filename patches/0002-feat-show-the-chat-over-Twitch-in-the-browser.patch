@@ -1930,7 +1930,7 @@ index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fc
 +}
 diff --git a/tests/src/UserscriptServer.cpp b/tests/src/UserscriptServer.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..45fca3cf9cd2100c13b4bfbce6df45ff37d7394b
+index 0000000000000000000000000000000000000000..a5acf425641c84be86a11f902b4e7adda97909ae
 --- /dev/null
 +++ b/tests/src/UserscriptServer.cpp
 @@ -0,0 +1,924 @@
@@ -2481,28 +2481,28 @@ index 0000000000000000000000000000000000000000..45fca3cf9cd2100c13b4bfbce6df45ff
 +TEST(UserscriptServer, StopsReadingAtTheLimit)
 +{
 +    TestServer test;
-+    const auto client = connectTo(test.server.port());
-+    ASSERT_TRUE(pumpUntil([&] {
-+        return test.socketCount() == 1;
-+    }));
-+    const auto *socket = test.server.findChild<QTcpSocket *>();
-+    EXPECT_EQ(socket->readBufferSize(), 16384);
++    // While the handler runs, the client goes on sending
++    test.handler = [&] {
++        pumpFor(100ms);
++        const auto *socket = test.server.findChild<QTcpSocket *>();
++        EXPECT_NE(socket, nullptr);
++        if (socket)
++        {
++            EXPECT_EQ(socket->readBufferSize(), 16384);
++            EXPECT_LE(socket->bytesAvailable(), 16384);
++        }
++        return true;
++    };
 +
-+    // Much more than fits into the system's buffers
-+    client->write("POST /v1/state HTTP/1.1\r\nX-Filler: ");
-+    client->write(QByteArray(20'000'000, 'a'));
-+    qint64 unsent = 0;
++    const auto client = connectTo(test.server.port());
++    client->write(test.parts().toRaw() + QByteArray(20'000'000, 'a'));
++
 +    EXPECT_TRUE(pumpUntil(
 +        [&] {
-+            if (isClosed(*client))
-+            {
-+                return true;
-+            }
-+            unsent = client->bytesToWrite();
-+            return false;
++            return isClosed(*client);
 +        },
 +        2s));
-+    EXPECT_GT(unsent, 10'000'000);
++    EXPECT_EQ(test.states.size(), 1);
 +}
 +
 +TEST(UserscriptServer, AnswersOtherProtocols)
