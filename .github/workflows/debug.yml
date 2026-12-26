@@ -1,4 +1,4 @@
-name: Debug
+name: Debug  # 2
 on:
   push:
     branches: [twitch-userscript]
