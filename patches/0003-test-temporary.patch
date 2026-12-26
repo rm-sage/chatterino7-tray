@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rm-sage <10146713+rm-sage@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 06:52:32 -0500
+Subject: [PATCH] test: temporary
+
+---
+ tests/src/StreamOverlay.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/tests/src/StreamOverlay.cpp b/tests/src/StreamOverlay.cpp
+index b418b2c130684e28fa3959586c005e223edc2d95..431aae1c6647eb1fcbc5d4b7916d9ce6c85e243f 100644
+--- a/tests/src/StreamOverlay.cpp
++++ b/tests/src/StreamOverlay.cpp
+@@ -891,3 +891,12 @@ TEST_F(StreamOverlayTest, CanBeDeletedAfterEveryCall)
+     this->overlay.reset();
+     processEvents();
+ }
++
++TEST_F(StreamOverlayTest, TemporaryQtGivesNoOwner)
++{
++    QWidget tool(nullptr, Qt::Tool);
++    tool.show();
++    QWidget window(&tool, Qt::Window);
++    window.show();
++    EXPECT_EQ(nullptr, window.windowHandle()->transientParent());
++}
