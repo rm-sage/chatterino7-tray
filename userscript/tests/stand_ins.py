@@ -276,6 +276,8 @@ class Twitch:
         self.values = {"connection": self.app.connection}
         # What is typed into the next prompts. None cancels.
         self.answers = []
+        # When each prompt opened
+        self.asked = []
         self.server = Server(("127.0.0.1", 0), self.handler())
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -293,6 +295,7 @@ class Twitch:
                         "values": twitch.values,
                     }).encode())
                 if self.path == "/__test/answer":
+                    twitch.asked.append(time.time())
                     answer = twitch.answers.pop(0) if twitch.answers else None
                     return self.reply(200, json.dumps(answer).encode())
                 if self.path == "/__test/stand-ins.js":

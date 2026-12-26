@@ -166,9 +166,17 @@ def test_waits_for_the_title(twitch):
     start = twitch.change("document.title = 'forsen - Twitch'")
     assert twitch.shown(start)["at"] - start < 0.3
 
-    # The title never comes
-    start = twitch.navigate("/xqc", title="Twitch")
+    # With the number of notifications
+    start = twitch.navigate("/xqc", title="(1) Twitch")
     message = twitch.app.wait(lambda m: m["channel"] == "xqc", start)
+    time.sleep(1)
+    assert not any(m["show"] for m in twitch.app.since(message["at"]))
+    start = twitch.change("document.title = '(1) xqc - Twitch'")
+    assert twitch.shown(start)["at"] - start < 0.3
+
+    # The title never comes
+    start = twitch.navigate("/forsen", title="Twitch")
+    message = twitch.app.wait(lambda m: m["channel"] == "forsen", start)
     assert not message["show"]
     assert 4.7 < twitch.shown(message["at"], 8)["at"] - start < 5.8
 
@@ -688,6 +696,22 @@ def test_menu_switches_to_twitch_chat(twitch):
     start = twitch.choose(SHOW_CHATTERINO)
     assert twitch.shown(start)["at"] - start < 0.3
     assert twitch.menu() == sorted([SHOW_TWITCH, ENTER_KEY])
+
+
+def test_chat_makes_room_for_the_question_from_the_menu(twitch):
+    """The question stops the page, so it's too late to tell Chatterino then"""
+    twitch.open_channel()
+    start = twitch.choose(ENTER_KEY)
+    # Only one question
+    twitch.choose(ENTER_KEY)
+    wait_until(lambda: twitch.asked)
+    asked, = twitch.asked
+    messages = [m for m in twitch.app.since(start) if m["at"] < asked]
+    assert messages and not any(m["show"] for m in messages)
+    # Cancelled
+    twitch.shown(asked)
+    time.sleep(0.5)
+    assert len(twitch.asked) == 1
 
 
 def test_nothing_of_the_page_is_changed(twitch):

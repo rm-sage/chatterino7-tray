@@ -93,7 +93,7 @@ def start_irc():
 
 def post(body):
     """Sends a message to Chatterino, returns the status and the answer"""
-    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=15)
     try:
         connection.request("POST", "/v1/state", body, {
             "Content-Type": "application/json",
