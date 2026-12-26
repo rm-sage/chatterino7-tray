@@ -38,7 +38,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/splits/SplitInput.cpp         |   51 +-
  src/widgets/splits/SplitInput.hpp         |   17 +
  tests/CMakeLists.txt                      |    8 +
- tests/src/BrowserMonitor.cpp              |  209 ++
+ tests/src/BrowserMonitor.cpp              |  212 ++
  tests/src/BrowserWindows.cpp              |  478 ++++
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 +++++++++
@@ -47,7 +47,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 11313 insertions(+), 7 deletions(-)
+ 42 files changed, 11316 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -5079,10 +5079,10 @@ index f6617429beba3eb428d650949479343c03b3c8bc..062dac3ebe4c49aada507ccf9dd9ee45
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
 diff --git a/tests/src/BrowserMonitor.cpp b/tests/src/BrowserMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5ab04bffddee5e4d320ab32ee852ab1e133ca81c
+index 0000000000000000000000000000000000000000..5499967a009acd442a04ee3bcd6e929e33362586
 --- /dev/null
 +++ b/tests/src/BrowserMonitor.cpp
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,212 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -5288,7 +5288,10 @@ index 0000000000000000000000000000000000000000..5ab04bffddee5e4d320ab32ee852ab1e
 +    EXPECT_FALSE(find().has_value());
 +    pumpFor(50ms);
 +    EXPECT_EQ(std::vector{id}, closed);
-+    EXPECT_TRUE(process.waitForFinished());
++    // waitForFinished() is false if it has already ended
++    EXPECT_TRUE(pumpUntil([&] {
++        return process.state() == QProcess::NotRunning;
++    }));
 +}
 +
 +#endif
