@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [connection-firefox, connection-edge, geometry-firefox, geometry-edge]
+        test: [matching-firefox, matching-edge]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -30,13 +30,12 @@ jobs:
         run: |
           gh release download v2.50.0 -R violentmonkey/violentmonkey -p '*mv3*.zip' -O vm.zip && python -m zipfile -e vm.zip vm
           python -u connection.py edge "$(cygpath -w "$(dirname "$(find "$PWD/vm" -name manifest.json | head -1)")")"
-      - if: startsWith(matrix.test, 'geometry')
+      - if: startsWith(matrix.test, 'matching')
         shell: bash
         run: |
-          b=${{ matrix.test }}; b=${b#geometry-}
-          python -u geometry.py $b 100
-          python -u scale.py 150 && python -u geometry.py $b 150
-          python -u scale.py 125 && python -u geometry.py $b 125
+          b=${{ matrix.test }}; b=${b#matching-}
+          python -u matching.py $b 100
+          python -u scale.py 150 && python -u matching.py $b 150
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with: {name: "shots-${{ matrix.test }}", path: out}
