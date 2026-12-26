@@ -31,7 +31,7 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           # Firefox asks for a place in the taskbar, over the page
           $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
-          New-Item $key -Force | Out-Null
+          if (-not (Test-Path $key)) { New-Item $key | Out-Null }
           Set-ItemProperty $key ToastEnabled 0 -Type DWord
       - shell: bash
         env:
@@ -42,7 +42,7 @@ jobs:
           status=0
           while read -r script arguments; do
             python -u scripts/$script.py app --browser ${{ matrix.browser }} $arguments </dev/null || status=1
-          done < <(tail -n +2 overlay-dev.txt)
+          done < <(tail -n +2 overlay-dev.txt | grep .)
           exit $status
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
