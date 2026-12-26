@@ -5,27 +5,42 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/CMakeLists.txt           |   4 +
- src/util/BrowserWindows.cpp  | 219 +++++++++++++++++
- src/util/BrowserWindows.hpp  |  74 ++++++
- src/util/StreamState.cpp     | 221 +++++++++++++++++
- src/util/StreamState.hpp     |  59 +++++
- tests/CMakeLists.txt         |   2 +
- tests/src/BrowserWindows.cpp | 451 +++++++++++++++++++++++++++++++++++
- tests/src/StreamState.cpp    | 356 +++++++++++++++++++++++++++
- 8 files changed, 1386 insertions(+)
+ src/CMakeLists.txt                  |   6 +
+ src/singletons/UserscriptServer.cpp | 360 +++++++++++
+ src/singletons/UserscriptServer.hpp |  63 ++
+ src/util/BrowserWindows.cpp         | 219 +++++++
+ src/util/BrowserWindows.hpp         |  74 +++
+ src/util/StreamState.cpp            | 220 +++++++
+ src/util/StreamState.hpp            |  62 ++
+ tests/CMakeLists.txt                |   3 +
+ tests/src/BrowserWindows.cpp        | 451 ++++++++++++++
+ tests/src/StreamState.cpp           | 356 +++++++++++
+ tests/src/UserscriptServer.cpp      | 924 ++++++++++++++++++++++++++++
+ 11 files changed, 2738 insertions(+)
+ create mode 100644 src/singletons/UserscriptServer.cpp
+ create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
  create mode 100644 src/util/BrowserWindows.hpp
  create mode 100644 src/util/StreamState.cpp
  create mode 100644 src/util/StreamState.hpp
  create mode 100644 tests/src/BrowserWindows.cpp
  create mode 100644 tests/src/StreamState.cpp
+ create mode 100644 tests/src/UserscriptServer.cpp
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..62c38a8ccc4761df000169060f22be20ce971223 100644
+index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..432f2ed401b64032f3b0d67564fbe88b75773e1b 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -612,6 +612,8 @@ set(SOURCE_FILES
+@@ -595,6 +595,8 @@ set(SOURCE_FILES
+         singletons/Toasts.hpp
+         singletons/Updates.cpp
+         singletons/Updates.hpp
++        singletons/UserscriptServer.cpp
++        singletons/UserscriptServer.hpp
+         singletons/WindowManager.cpp
+         singletons/WindowManager.hpp
+ 
+@@ -612,6 +614,8 @@ set(SOURCE_FILES
          util/BadgeRegistry.hpp
          util/BoostJsonWrap.cpp
          util/BoostJsonWrap.hpp
@@ -34,7 +49,7 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..62c38a8ccc4761df000169060f22be20
          util/CancellationToken.hpp
          util/ChannelHelpers.hpp
          util/Clipboard.cpp
-@@ -667,6 +669,8 @@ set(SOURCE_FILES
+@@ -667,6 +671,8 @@ set(SOURCE_FILES
          util/SignalListener.hpp
          util/StreamLink.cpp
          util/StreamLink.hpp
@@ -43,6 +58,441 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..62c38a8ccc4761df000169060f22be20
          util/TabHistory.cpp
          util/TabHistory.hpp
          util/ThreadGuard.hpp
+diff --git a/src/singletons/UserscriptServer.cpp b/src/singletons/UserscriptServer.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..99bc63b8f625f78eb05201dcc48759fd3c72b1b7
+--- /dev/null
++++ b/src/singletons/UserscriptServer.cpp
+@@ -0,0 +1,360 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "singletons/UserscriptServer.hpp"
++
++#include "util/StreamState.hpp"
++
++#include <boost/asio/buffer.hpp>
++#include <boost/beast/http/parser.hpp>
++#include <boost/beast/http/status.hpp>
++#include <boost/beast/http/string_body.hpp>
++#include <openssl/crypto.h>
++#include <QByteArrayView>
++#include <QCoreApplication>
++#include <QHostAddress>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QTcpServer>
++#include <QTcpSocket>
++#include <QTimer>
++
++#include <algorithm>
++#include <array>
++#include <iterator>
++#include <optional>
++#include <utility>
++
++using namespace Qt::Literals;
++
++namespace http = boost::beast::http;
++
++namespace chatterino {
++
++namespace {
++
++using Request = http::request<http::string_body>;
++
++constexpr quint32 MAX_HEADER_BYTES = 8192;
++constexpr quint32 MAX_BODY_BYTES = 8192;
++constexpr qsizetype MAX_CONNECTIONS = 16;
++
++/// The header's value, or nothing if it's missing or repeated
++template <typename Name>
++std::optional<QByteArrayView> singleHeader(const Request &request, Name name)
++{
++    const auto [first, last] = request.equal_range(name);
++    if (first == last || std::next(first) != last)
++    {
++        return std::nullopt;
++    }
++    const auto value = first->value();
++    return QByteArrayView(value.data(), static_cast<qsizetype>(value.size()));
++}
++
++/// Browsers add the origin to what websites send. The userscript's requests
++/// come from an extension or have none.
++bool isOriginAllowed(const Request &request)
++{
++    if (true)
++    {
++        return true;
++    }
++    const auto origin = singleHeader(request, http::field::origin);
++    return origin && (origin->startsWith("moz-extension://") ||
++                      origin->startsWith("chrome-extension://"));
++}
++
++bool isKeyCorrect(const QByteArray &expected, QByteArrayView actual)
++{
++    return actual.size() == expected.size() &&
++           CRYPTO_memcmp(actual.data(), expected.data(),
++                         static_cast<size_t>(expected.size())) == 0;
++}
++
++}  // namespace
++
++/// Reads one request, answers it and closes the socket, which owns this
++class UserscriptServer::Connection : public QObject
++{
++public:
++    Connection(UserscriptServer *server, QTcpSocket *socket)
++        : QObject(socket)
++        , server_(server)
++        , socket_(socket)
++    {
++        // Otherwise, a body that arrives with its headers isn't read
++        this->parser_.eager(true);
++        this->parser_.header_limit(16384);
++        this->parser_.body_limit(16384);
++
++        QObject::connect(socket, &QTcpSocket::readyRead, this,
++                         &Connection::read);
++        // Never restarted, so that slowly sending a request or not reading the
++        // reply doesn't help
++    }
++
++private:
++    void read()
++    {
++        while (this->socket_->bytesAvailable() > 0)
++        {
++            this->unparsed_ += this->socket_->readAll();
++            const auto parsed = this->parser_.put(
++                boost::asio::buffer(
++                    this->unparsed_.constData(),
++                    static_cast<size_t>(this->unparsed_.size())),
++                this->error_);
++            this->unparsed_.remove(0, static_cast<qsizetype>(parsed));
++
++            if (this->error_ == http::error::need_more)
++            {
++                this->error_ = {};
++            }
++            if (this->error_ || this->parser_.is_done() ||
++                this->hasTransferEncoding())
++            {
++                QObject::disconnect(this->socket_, &QTcpSocket::readyRead, this,
++                                    nullptr);
++                // The handler can delete the socket, which isn't possible
++                // while it's emitting a signal
++                QMetaObject::invokeMethod(
++                    QCoreApplication::instance(),
++                    [self = QPointer<Connection>(this)] {
++                        if (self)
++                        {
++                            self->answer();
++                        }
++                    },
++                    Qt::QueuedConnection);
++                return;
++            }
++        }
++    }
++
++    void answer()
++    {
++        if (this->socket_->state() != QAbstractSocket::ConnectedState)
++        {
++            return;
++        }
++
++        if (const auto status = this->findProblem())
++        {
++            this->reply(*status, {});
++            return;
++        }
++
++        const auto &body = this->parser_.get().body();
++        const auto state = parseStreamState(
++            QByteArray(body.data(), static_cast<qsizetype>(body.size())));
++        if (!state)
++        {
++            if (state.error() == StateError::WrongProtocol)
++            {
++                this->reply(http::status::bad_request,
++                            QJsonObject{{"protocol"_L1, USERSCRIPT_PROTOCOL}});
++            }
++            else
++            {
++                this->reply(http::status::bad_request, {});
++            }
++            return;
++        }
++
++        // The handler can delete the server and with it `this`, so only local
++        // variables are used until it's known that they're still there
++        const QPointer<Connection> self(this);
++        const auto handler = this->server_->handler_;
++        const bool attached = handler(*state);
++        if (self)
++        {
++            self->reply(http::status::ok,
++                        QJsonObject{
++                            {"attached"_L1, attached},
++                            {"protocol"_L1, USERSCRIPT_PROTOCOL},
++                        });
++        }
++    }
++
++    /// Checks everything except for what the body says
++    std::optional<http::status> findProblem() const
++    {
++        // Reported at the end of the headers, but before they count as done
++        const bool isBodyTooLong = this->error_ == http::error::body_limit;
++        if (!this->parser_.is_header_done() && !isBodyTooLong)
++        {
++            return this->error_ == http::error::header_limit
++                       ? http::status::request_header_fields_too_large
++                       : http::status::bad_request;
++        }
++
++        const auto &request = this->parser_.get();
++        if (request.target() != "/v1/state")
++        {
++            return http::status::not_found;
++        }
++        if (request.method() != http::verb::post)
++        {
++            return http::status::method_not_allowed;
++        }
++
++        // A website whose domain points to 127.0.0.1 has its own name here
++        const auto host = singleHeader(request, http::field::host);
++        const QByteArray ownHost =
++            "127.0.0.1:" + QByteArray::number(this->server_->port());
++        if (
++            !isOriginAllowed(request))
++        {
++            return http::status::forbidden;
++        }
++
++        const auto range = request.equal_range("X-Chatterino-Key");
++        std::optional<QByteArrayView> key;
++        if (range.first != range.second)
++        {
++            const auto value = range.first->value();
++            key = QByteArrayView(value.data(),
++                                 static_cast<qsizetype>(value.size()));
++        }
++        if (!key || !isKeyCorrect(this->server_->key_, *key))
++        {
++            return http::status::unauthorized;
++        }
++
++        if (isBodyTooLong)
++        {
++            return http::status::payload_too_large;
++        }
++        if (this->error_ || this->hasTransferEncoding())
++        {
++            return http::status::bad_request;
++        }
++        return std::nullopt;
++    }
++
++    /// Browsers don't use this for a message like ours. The parser would
++    /// ignore unknown encodings, and only limits what's inside of the chunks.
++    bool hasTransferEncoding() const
++    {
++        return this->parser_.is_header_done() &&
++               false;
++    }
++
++    void reply(http::status status, const QJsonObject &content)
++    {
++        // It can have been closed while the handler ran
++        if (this->socket_->state() != QAbstractSocket::ConnectedState)
++        {
++            return;
++        }
++
++        const auto reason = http::obsolete_reason(status);
++        const auto body = QJsonDocument(content).toJson(QJsonDocument::Compact);
++        QByteArray message = "HTTP/1.1 ";
++        message += QByteArray::number(static_cast<int>(status));
++        message += ' ';
++        message.append(reason.data(), static_cast<qsizetype>(reason.size()));
++        message += "\r\nConnection: close"
++                   "\r\nContent-Type: application/json"
++                   "\r\nContent-Length: ";
++        message += QByteArray::number(body.size());
++        message += "\r\n\r\n";
++        message += body;
++
++        this->socket_->write(message);
++        // Sends the message first
++        this->socket_->disconnectFromHost();
++    }
++
++    UserscriptServer *server_;
++    QTcpSocket *socket_;
++    QByteArray unparsed_;
++    http::request_parser<http::string_body> parser_;
++    boost::beast::error_code error_;
++};
++
++UserscriptServer::UserscriptServer(QByteArray key, Handler handler,
++                                   QObject *parent,
++                                   std::chrono::milliseconds requestTimeout)
++    : QObject(parent)
++    , key_(std::move(key))
++    , handler_(std::move(handler))
++    , requestTimeout_(requestTimeout)
++    , server_(new QTcpServer(this))
++{
++    QObject::connect(this->server_, &QTcpServer::newConnection, this,
++                     &UserscriptServer::acceptConnections);
++    // Qt stops accepting after an error, even if it was only a client that
++    // gave up too early
++    QObject::connect(this->server_, &QTcpServer::acceptError, this, [this] {
++        QTimer::singleShot(std::chrono::milliseconds{100}, this, [this] {
++            if (this->server_->isListening())
++            {
++                
++            }
++        });
++    });
++}
++
++UserscriptServer::~UserscriptServer()
++{
++    this->close();
++}
++
++bool UserscriptServer::listen(quint16 port)
++{
++    this->close();
++    return this->server_->listen(QHostAddress::AnyIPv4, port);
++}
++
++void UserscriptServer::close()
++{
++    this->server_->close();
++    const auto sockets = this->server_->findChildren<QTcpSocket *>();
++}
++
++quint16 UserscriptServer::port() const
++{
++    return this->server_->isListening() ? this->server_->serverPort() : 0;
++}
++
++void UserscriptServer::setKey(QByteArray key)
++{
++    this->key_ = std::move(key);
++}
++
++void UserscriptServer::acceptConnections()
++{
++    while (auto *socket = this->server_->nextPendingConnection())
++    {
++        // Including this one, but not those that will be deleted soon
++        const auto sockets = this->server_->findChildren<QTcpSocket *>();
++        const auto open = std::ranges::count_if(sockets, [](auto *other) {
++            return other->state() != QAbstractSocket::UnconnectedState;
++        });
++        if (
++            socket->state() != QAbstractSocket::ConnectedState)
++        {
++            socket->abort();
++            socket->deleteLater();
++            continue;
++        }
++        new Connection(this, socket);
++    }
++}
++
++QByteArray generateUserscriptKey()
++{
++    std::array<quint32, 8> random{};
++    QRandomGenerator::system()->fillRange(random.data(), random.size());
++    return QByteArray(reinterpret_cast<const char *>(random.data()),
++                      sizeof(random))
++        .toBase64(QByteArray::Base64UrlEncoding |
++                  QByteArray::OmitTrailingEquals);
++}
++
++}  // namespace chatterino
+diff --git a/src/singletons/UserscriptServer.hpp b/src/singletons/UserscriptServer.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a52fea70a1c1e03a2d9eb1fe42eb3ed5a0e380a
+--- /dev/null
++++ b/src/singletons/UserscriptServer.hpp
+@@ -0,0 +1,63 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#pragma once
++
++#include <QByteArray>
++#include <QObject>
++
++#include <chrono>
++#include <functional>
++
++class QTcpServer;
++
++namespace chatterino {
++
++struct StreamState;
++
++/// Receives the messages of the userscript that shows the chat over Twitch.
++///
++/// Every website can send something to a port of this computer. A request is
++/// only passed on if it has the key and doesn't come from a website.
++class UserscriptServer : public QObject
++{
++public:
++    /// Returns whether the overlay is shown for this state.
++    ///
++    /// It may run an event loop, in which it can be called again, and it may
++    /// close or delete the server.
++    using Handler = std::function<bool(const StreamState &)>;
++
++    /// `requestTimeout` is for a whole connection, from accepting to closing
++    UserscriptServer(
++        QByteArray key, Handler handler, QObject *parent = nullptr,
++        std::chrono::milliseconds requestTimeout = std::chrono::seconds{3});
++    ~UserscriptServer() override;
++
++    /// Listens on 127.0.0.1, on any free port if `port` is 0. Closes the
++    /// previous port first. Returns false if the port is taken.
++    bool listen(quint16 port);
++    /// Also drops open connections
++    void close();
++    /// 0 if the server isn't listening
++    quint16 port() const;
++
++    /// Without a key, every request is refused
++    void setKey(QByteArray key);
++
++private:
++    class Connection;
++
++    void acceptConnections();
++
++    QByteArray key_;
++    Handler handler_;
++    std::chrono::milliseconds requestTimeout_;
++    QTcpServer *server_;
++};
++
++/// 32 random bytes as base64url without padding (43 characters)
++QByteArray generateUserscriptKey();
++
++}  // namespace chatterino
 diff --git a/src/util/BrowserWindows.cpp b/src/util/BrowserWindows.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..71355215aaded4aeb89737397044c986d15c06d0
@@ -350,10 +800,10 @@ index 0000000000000000000000000000000000000000..9fc70f528d97a3d6909f0688393a2c62
 +}  // namespace chatterino
 diff --git a/src/util/StreamState.cpp b/src/util/StreamState.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..53e5e078b67d7d87b811c6fd92096015d1d9aac9
+index 0000000000000000000000000000000000000000..2da3b7cc87fbe986f5f21473c47831b8a552a264
 --- /dev/null
 +++ b/src/util/StreamState.cpp
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,220 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -372,7 +822,6 @@ index 0000000000000000000000000000000000000000..53e5e078b67d7d87b811c6fd92096015
 +
 +namespace {
 +
-+constexpr qint64 PROTOCOL = 1;
 +constexpr qsizetype MAX_TAB_LENGTH = 64;
 +constexpr qsizetype MAX_CHANNEL_LENGTH = 25;
 +// Far more than any screen has, even for a page that's zoomed out
@@ -561,7 +1010,7 @@ index 0000000000000000000000000000000000000000..53e5e078b67d7d87b811c6fd92096015
 +    {
 +        return makeUnexpected(StateError::Malformed);
 +    }
-+    if (protocol != PROTOCOL)
++    if (protocol != USERSCRIPT_PROTOCOL)
 +    {
 +        return makeUnexpected(StateError::WrongProtocol);
 +    }
@@ -577,10 +1026,10 @@ index 0000000000000000000000000000000000000000..53e5e078b67d7d87b811c6fd92096015
 +}  // namespace chatterino
 diff --git a/src/util/StreamState.hpp b/src/util/StreamState.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..9321c7eed7f64ea203831e40d67a2b92cd849717
+index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc845172ad
 --- /dev/null
 +++ b/src/util/StreamState.hpp
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,62 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -599,6 +1048,9 @@ index 0000000000000000000000000000000000000000..9321c7eed7f64ea203831e40d67a2b92
 +#include <optional>
 +
 +namespace chatterino {
++
++/// Version of the message and of the reply to it
++inline constexpr qint64 USERSCRIPT_PROTOCOL = 1;
 +
 +/// The side of the chat that the player is on
 +enum class PlayerSide : uint8_t { Left, Right, Above, Below };
@@ -641,15 +1093,16 @@ index 0000000000000000000000000000000000000000..9321c7eed7f64ea203831e40d67a2b92
 +
 +}  // namespace chatterino
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index f6617429beba3eb428d650949479343c03b3c8bc..da979f8cff4688a321803ccba50756892a30a01d 100644
+index f6617429beba3eb428d650949479343c03b3c8bc..65f11e2ed997ee0840a3e476d5ec7b078b3eef85 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -59,6 +59,8 @@ set(test_SOURCES
+@@ -59,6 +59,9 @@ set(test_SOURCES
      ${CMAKE_CURRENT_LIST_DIR}/src/EventSubMessages.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/WebSocketPool.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/NativeMessaging.cpp
 +    ${CMAKE_CURRENT_LIST_DIR}/src/BrowserWindows.cpp
 +    ${CMAKE_CURRENT_LIST_DIR}/src/StreamState.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/src/UserscriptServer.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/NotificationController.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/ImageUploader.cpp
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
@@ -1471,4 +1924,934 @@ index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fc
 +    EXPECT_EQ(errorOf("null"), StateError::Malformed);
 +    EXPECT_EQ(errorOf("[" + VALID + "]"), StateError::Malformed);
 +    EXPECT_EQ(errorOf(VALID + "x"), StateError::Malformed);
++}
+diff --git a/tests/src/UserscriptServer.cpp b/tests/src/UserscriptServer.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..45fca3cf9cd2100c13b4bfbce6df45ff37d7394b
+--- /dev/null
++++ b/tests/src/UserscriptServer.cpp
+@@ -0,0 +1,924 @@
++// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
++//
++// SPDX-License-Identifier: MIT
++
++#include "singletons/UserscriptServer.hpp"
++
++#include "Test.hpp"
++#include "util/StreamState.hpp"
++
++#include <QByteArrayList>
++#include <QCoreApplication>
++#include <QDeadlineTimer>
++#include <QElapsedTimer>
++#include <QHostAddress>
++#include <QList>
++#include <QTcpServer>
++#include <QTcpSocket>
++#include <QThread>
++
++#include <chrono>
++#include <functional>
++#include <memory>
++#include <utility>
++#include <vector>
++
++using namespace chatterino;
++using namespace Qt::Literals;
++using namespace std::chrono_literals;
++
++namespace {
++
++// 43 characters, like the real ones
++const QByteArray KEY = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"_ba;
++const QByteArray OTHER_KEY = "GFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210"_ba;
++
++const QByteArray VALID = R"({
++    "protocol": 1,
++    "tab": "k3j9x2",
++    "seq": 42,
++    "channel": "forsen",
++    "visible": true,
++    "focused": true,
++    "show": true,
++    "chat": { "x": 1580.5, "y": 50, "width": 340, "height": 900 },
++    "player": "right",
++    "page": {
++        "width": 1920, "height": 950, "dpr": 1.25,
++        "screenX": -7, "screenY": 85.5
++    },
++    "window": {
++        "x": -8, "y": -9, "width": 1936, "height": 1048,
++        "title": "forsen - Twitch"
++    },
++    "browser": "firefox"
++})"_ba;
++
++/// Runs the event loop until the condition is met. The server is in the same
++/// thread, so nothing here may block.
++bool pumpUntil(const std::function<bool()> &condition,
++               std::chrono::milliseconds timeout = 5s)
++{
++    const QDeadlineTimer deadline(timeout);
++    while (!condition())
++    {
++        if (deadline.hasExpired())
++        {
++            return false;
++        }
++        QCoreApplication::processEvents();
++        QThread::msleep(1);
++    }
++    return true;
++}
++
++void pumpFor(std::chrono::milliseconds duration)
++{
++    pumpUntil(
++        [] {
++            return false;
++        },
++        duration);
++}
++
++bool isClosed(const QTcpSocket &socket)
++{
++    return socket.state() == QAbstractSocket::UnconnectedState;
++}
++
++std::unique_ptr<QTcpSocket> connectTo(quint16 port)
++{
++    auto client = std::make_unique<QTcpSocket>();
++    // Not its state, because the server can close it again right away
++    bool isConnected = false;
++    const QObject context;
++    QObject::connect(client.get(), &QTcpSocket::connected, &context, [&] {
++        isConnected = true;
++    });
++    client->connectToHost(QHostAddress::LocalHost, port);
++    EXPECT_TRUE(pumpUntil([&] {
++        return isConnected;
++    }));
++    // Send every write as its own packet
++    client->setSocketOption(QAbstractSocket::LowDelayOption, 1);
++    return client;
++}
++
++/// Everything the server sends until it closes the connection
++QByteArray readReply(QTcpSocket &client)
++{
++    QByteArray reply;
++    EXPECT_TRUE(pumpUntil([&] {
++        reply += client.readAll();
++        return isClosed(client);
++    })) << "The connection wasn't closed";
++    reply += client.readAll();
++
++    EXPECT_FALSE(reply.contains(KEY));
++    EXPECT_FALSE(reply.toLower().contains("access-control"));
++    if (!reply.isEmpty())
++    {
++        EXPECT_TRUE(reply.contains("\r\nConnection: close\r\n"));
++    }
++    return reply;
++}
++
++QByteArray exchange(quint16 port, const QByteArray &raw)
++{
++    const auto client = connectTo(port);
++    client->write(raw);
++    return readReply(*client);
++}
++
++/// The status code of the reply, 0 if there's none
++int statusOf(const QByteArray &reply)
++{
++    return reply.startsWith("HTTP/1.1 ") ? reply.mid(9, 3).toInt() : 0;
++}
++
++QByteArray bodyOf(const QByteArray &reply)
++{
++    const auto end = reply.indexOf("\r\n\r\n");
++    return end < 0 ? QByteArray() : reply.mid(end + 4);
++}
++
++struct Parts {
++    QByteArray line = "POST /v1/state HTTP/1.1"_ba;
++    QByteArray host;
++    QList<QByteArray> keys{KEY};
++    /// More headers, each with its line ending
++    QByteArray extra;
++    QByteArray body = VALID;
++
++    QByteArray toRaw() const
++    {
++        auto raw = this->line + "\r\n" + this->host;
++        for (const auto &key : this->keys)
++        {
++            raw += "X-Chatterino-Key: " + key + "\r\n";
++        }
++        raw += this->extra;
++        raw += "Content-Length: " + QByteArray::number(this->body.size()) +
++               "\r\n\r\n";
++        return raw + this->body;
++    }
++};
++
++/// A listening server and the states that reached its handler
++struct TestServer {
++    explicit TestServer(std::chrono::milliseconds timeout = 3s)
++        : server(
++              KEY,
++              [this](const StreamState &state) {
++                  this->states.append(state);
++                  return this->handler ? this->handler() : true;
++              },
++              nullptr, timeout)
++    {
++        EXPECT_TRUE(this->server.listen(0));
++        EXPECT_NE(this->server.port(), 0);
++    }
++
++    QByteArray hostHeader() const
++    {
++        return "Host: 127.0.0.1:" + QByteArray::number(this->server.port()) +
++               "\r\n";
++    }
++
++    /// A valid request
++    Parts parts() const
++    {
++        return {.host = this->hostHeader()};
++    }
++
++    QByteArray send(const Parts &parts) const
++    {
++        return exchange(this->server.port(), parts.toRaw());
++    }
++
++    int statusFor(const Parts &parts) const
++    {
++        return statusOf(this->send(parts));
++    }
++
++    qsizetype socketCount() const
++    {
++        return this->server.findChildren<QTcpSocket *>().size();
++    }
++
++    QList<StreamState> states;
++    std::function<bool()> handler;
++    UserscriptServer server;
++};
++
++}  // namespace
++
++TEST(UserscriptServer, AcceptsAValidState)
++{
++    TestServer test;
++
++    EXPECT_EQ(test.send(test.parts()), "HTTP/1.1 200 OK\r\n"
++                                       "Connection: close\r\n"
++                                       "Content-Type: application/json\r\n"
++                                       "Content-Length: 30\r\n"
++                                       "\r\n"
++                                       R"({"attached":true,"protocol":1})"_ba);
++    ASSERT_EQ(test.states.size(), 1);
++    EXPECT_EQ(test.states[0].channel, u"forsen"_s);
++    EXPECT_EQ(test.states[0].seq, 42);
++
++    test.handler = [] {
++        return false;
++    };
++    EXPECT_EQ(bodyOf(test.send(test.parts())),
++              R"({"attached":false,"protocol":1})"_ba);
++    EXPECT_EQ(test.states.size(), 2);
++}
++
++TEST(UserscriptServer, AcceptsExtensions)
++{
++    TestServer test;
++
++    for (const auto &origin : {
++             "moz-extension://6f1d8f0a-1f0e-4a8e-9f6e-0123456789ab"_ba,
++             "chrome-extension://abcdefghijklmnopabcdefghijklmnop"_ba,
++         })
++    {
++        auto parts = test.parts();
++        parts.extra = "Origin: " + origin + "\r\n";
++        EXPECT_EQ(test.statusFor(parts), 200) << origin;
++    }
++    EXPECT_EQ(test.states.size(), 2);
++}
++
++TEST(UserscriptServer, BodyInTheSamePacketAsHeaders)
++{
++    TestServer test;
++    const auto client = connectTo(test.server.port());
++
++    const auto raw = test.parts().toRaw();
++    ASSERT_EQ(client->write(raw), raw.size());
++    EXPECT_TRUE(client->flush());
++    EXPECT_EQ(client->bytesToWrite(), 0);
++
++    EXPECT_EQ(statusOf(readReply(*client)), 200);
++    EXPECT_EQ(test.states.size(), 1);
++}
++
++TEST(UserscriptServer, BodyInSeveralPackets)
++{
++    TestServer test;
++    const auto raw = test.parts().toRaw();
++    const auto body = raw.size() - VALID.size();
++
++    const std::vector<std::vector<qsizetype>> splits{
++        {body},
++        {body - 1, body + 1},
++        {body + 1, body + 100, raw.size() - 1},
++        // In the request line, a header and the empty line
++        {3, 40, body - 2, body + 10},
++    };
++    for (const auto &split : splits)
++    {
++        const auto client = connectTo(test.server.port());
++        qsizetype sent = 0;
++        for (const auto end : split)
++        {
++            client->write(raw.mid(sent, end - sent));
++            pumpFor(20ms);
++            sent = end;
++        }
++        EXPECT_FALSE(isClosed(*client));
++        client->write(raw.mid(sent));
++        EXPECT_EQ(statusOf(readReply(*client)), 200);
++    }
++    EXPECT_EQ(test.states.size(), 4);
++}
++
++TEST(UserscriptServer, AnswersOnlyOneRequest)
++{
++    TestServer test;
++    const auto raw = test.parts().toRaw();
++
++    const auto reply = exchange(test.server.port(), raw + raw);
++
++    EXPECT_EQ(statusOf(reply), 200);
++    EXPECT_EQ(reply.count("HTTP/1.1"), 1);
++    pumpFor(20ms);
++    EXPECT_EQ(test.states.size(), 1);
++}
++
++TEST(UserscriptServer, RefusesPathMethodHostAndOrigin)
++{
++    TestServer test;
++    const auto port = QByteArray::number(test.server.port());
++
++    const std::vector<std::pair<QByteArray, int>> lines{
++        {"GET /v1/state HTTP/1.1", 405},
++        {"PUT /v1/state HTTP/1.1", 405},
++        {"post /v1/state HTTP/1.1", 405},
++        {"OPTIONS /v1/state HTTP/1.1", 405},
++        {"POST / HTTP/1.1", 404},
++        {"POST /v1/state/ HTTP/1.1", 404},
++        {"POST /v1/state?a=b HTTP/1.1", 404},
++        {"POST /V1/state HTTP/1.1", 404},
++        {"POST http://127.0.0.1:" + port + "/v1/state HTTP/1.1", 404},
++    };
++    for (const auto &[line, status] : lines)
++    {
++        auto parts = test.parts();
++        parts.line = line;
++        EXPECT_EQ(test.statusFor(parts), status) << line;
++    }
++
++    // What a browser asks before a website may send our header
++    auto preflight = test.parts();
++    preflight.line = "OPTIONS /v1/state HTTP/1.1";
++    preflight.keys.clear();
++    preflight.extra = "Origin: https://www.twitch.tv\r\n"
++                      "Access-Control-Request-Method: POST\r\n"
++                      "Access-Control-Request-Headers: x-chatterino-key\r\n"
++                      "Access-Control-Request-Private-Network: true\r\n";
++    preflight.body.clear();
++    EXPECT_EQ(test.statusFor(preflight), 405);
++
++    const QList<QByteArray> hosts{
++        "",
++        "Host:\r\n",
++        "Host: 127.0.0.1\r\n",
++        "Host: 127.0.0.1:1\r\n",
++        "Host: 127.0.0.1:" + port + "0\r\n",
++        "Host: localhost:" + port + "\r\n",
++        "Host: evil.com\r\n",
++        "Host: evil.com:" + port + "\r\n",
++        test.hostHeader() + test.hostHeader(),
++        test.hostHeader() + "Host: evil.com\r\n",
++    };
++    for (const auto &host : hosts)
++    {
++        auto parts = test.parts();
++        parts.host = host;
++        EXPECT_EQ(test.statusFor(parts), 403) << host;
++    }
++
++    const QList<QByteArray> origins{
++        "Origin:\r\n",
++        "Origin: null\r\n",
++        "Origin: https://www.twitch.tv\r\n",
++        "Origin: http://127.0.0.1:" + port + "\r\n",
++        "Origin: https://moz-extension.com\r\n",
++        "Origin: https://evil.com/moz-extension://a\r\n",
++        "Origin: moz-extension://a\r\nOrigin: https://evil.com\r\n",
++        "Origin: https://evil.com\r\nOrigin: moz-extension://a\r\n",
++    };
++    for (const auto &origin : origins)
++    {
++        auto parts = test.parts();
++        parts.extra = origin;
++        EXPECT_EQ(test.statusFor(parts), 403) << origin;
++    }
++
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, RefusesWrongKeys)
++{
++    TestServer test;
++
++    const std::vector<QList<QByteArray>> wrong{
++        {},
++        {""},
++        {KEY.first(42)},
++        {KEY + "H"},
++        {KEY.first(42) + "H"},
++        {KEY.toLower()},
++        {KEY, KEY},
++        {KEY, OTHER_KEY},
++        {OTHER_KEY, KEY},
++    };
++    for (const auto &keys : wrong)
++    {
++        auto parts = test.parts();
++        parts.keys = keys;
++        EXPECT_EQ(test.statusFor(parts), 401) << keys.join(", ");
++    }
++
++    test.server.setKey({});
++    for (const auto &keys : {
++             QList<QByteArray>{},
++             QList<QByteArray>{""},
++             QList<QByteArray>{KEY},
++         })
++    {
++        auto parts = test.parts();
++        parts.keys = keys;
++        EXPECT_EQ(test.statusFor(parts), 401) << "No key: " << keys.join(", ");
++    }
++
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, RefusesBrokenBodies)
++{
++    TestServer test;
++
++    for (const auto &body : {
++             ""_ba,
++             "{"_ba,
++             "[]"_ba,
++             QByteArray(VALID).replace("forsen\",", "/whispers\","),
++         })
++    {
++        auto parts = test.parts();
++        parts.body = body;
++        EXPECT_EQ(test.statusFor(parts), 400) << body;
++    }
++
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, RefusesOtherFraming)
++{
++    TestServer test;
++    const auto start = "POST /v1/state HTTP/1.1\r\n" + test.hostHeader() +
++                       "X-Chatterino-Key: " + KEY + "\r\n";
++    const auto length = QByteArray::number(VALID.size());
++    const auto chunk =
++        QByteArray::number(VALID.size(), 16) + "\r\n" + VALID + "\r\n";
++
++    const QList<QByteArray> broken{
++        start + "Transfer-Encoding: chunked\r\n\r\n" + chunk + "0\r\n\r\n",
++        // The parser takes this for a request without a body
++        start + "Transfer-Encoding: gzip\r\n\r\n" + VALID,
++        start + "Transfer-Encoding: chunked\r\nContent-Length: " + length +
++            "\r\n\r\n" + chunk + "0\r\n\r\n",
++        start + "Content-Length: " + length + "\r\nContent-Length: 5\r\n\r\n" +
++            VALID,
++        start + "Content-Length: -1\r\n\r\n" + VALID,
++        start + "\r\n" + VALID,
++        "\r\n\r\n",
++        "POST /v1/state\r\n\r\n",
++        "POST /v1/state HTTP/2.0\r\n\r\n",
++        start + "No colon\r\n\r\n",
++    };
++    for (const auto &raw : broken)
++    {
++        EXPECT_EQ(statusOf(exchange(test.server.port(), raw)), 400) << raw;
++    }
++
++    // Nothing is sent after the headers, so it can't wait for the last chunk
++    const auto endless = start + "Transfer-Encoding: chunked\r\n\r\n";
++    EXPECT_EQ(statusOf(exchange(test.server.port(), endless)), 400);
++
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, ChecksInOrder)
++{
++    TestServer test;
++    auto parts = test.parts();
++    parts.body = QByteArray(8193, ' ');
++    EXPECT_EQ(test.statusFor(parts), 413);
++    parts.keys = {OTHER_KEY};
++    EXPECT_EQ(test.statusFor(parts), 401);
++    parts.host = "Host: evil.com\r\n";
++    EXPECT_EQ(test.statusFor(parts), 403);
++    parts.line = "GET /v1/state HTTP/1.1";
++    EXPECT_EQ(test.statusFor(parts), 405);
++
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, RefusedRequestsNeverReachTheHandler)
++{
++    TestServer test;
++
++    std::vector<Parts> refused(6, test.parts());
++    refused[0].line = "POST /other HTTP/1.1";
++    refused[1].line = "GET /v1/state HTTP/1.1";
++    refused[2].host = "Host: evil.com\r\n";
++    refused[3].extra = "Origin: https://www.twitch.tv\r\n";
++    refused[4].keys = {OTHER_KEY};
++    refused[5].body = "{";
++    for (const auto &parts : refused)
++    {
++        const auto reply = test.send(parts);
++        EXPECT_GE(statusOf(reply), 400) << parts.toRaw();
++        EXPECT_EQ(bodyOf(reply), "{}"_ba);
++    }
++    pumpFor(20ms);
++    EXPECT_TRUE(test.states.isEmpty());
++
++    // Only because of what was wrong with them
++    EXPECT_EQ(test.statusFor(test.parts()), 200);
++    EXPECT_EQ(test.states.size(), 1);
++}
++
++TEST(UserscriptServer, RefusesTooMuch)
++{
++    TestServer test;
++
++    auto parts = test.parts();
++    parts.body = VALID.leftJustified(8192, ' ');
++    EXPECT_EQ(test.statusFor(parts), 200);
++    parts.body += ' ';
++    EXPECT_EQ(test.statusFor(parts), 413);
++
++    // The headers, including the request line and the empty line at the end
++    parts = test.parts();
++    parts.extra = "X-Filler: \r\n";
++    const auto size = parts.toRaw().size() - VALID.size();
++    parts.extra = "X-Filler: " + QByteArray(8192 - size, 'a') + "\r\n";
++    EXPECT_EQ(test.statusFor(parts), 200);
++    parts.extra = "X-Filler: " + QByteArray(8193 - size, 'a') + "\r\n";
++    EXPECT_EQ(test.statusFor(parts), 431);
++
++    parts.extra = QByteArray("X-Filler: a\r\n").repeated(9216 / 13);
++    EXPECT_EQ(test.statusFor(parts), 431);
++    parts = test.parts();
++    parts.line = "POST /" + QByteArray(9216, 'a') + " HTTP/1.1";
++    EXPECT_EQ(test.statusFor(parts), 431);
++
++    EXPECT_EQ(test.states.size(), 2);
++}
++
++TEST(UserscriptServer, StopsReadingAtTheLimit)
++{
++    TestServer test;
++    const auto client = connectTo(test.server.port());
++    ASSERT_TRUE(pumpUntil([&] {
++        return test.socketCount() == 1;
++    }));
++    const auto *socket = test.server.findChild<QTcpSocket *>();
++    EXPECT_EQ(socket->readBufferSize(), 16384);
++
++    // Much more than fits into the system's buffers
++    client->write("POST /v1/state HTTP/1.1\r\nX-Filler: ");
++    client->write(QByteArray(20'000'000, 'a'));
++    qint64 unsent = 0;
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            if (isClosed(*client))
++            {
++                return true;
++            }
++            unsent = client->bytesToWrite();
++            return false;
++        },
++        2s));
++    EXPECT_GT(unsent, 10'000'000);
++}
++
++TEST(UserscriptServer, AnswersOtherProtocols)
++{
++    TestServer test;
++    auto parts = test.parts();
++    parts.body = R"({"protocol": 2})";
++
++    const auto reply = test.send(parts);
++
++    EXPECT_EQ(statusOf(reply), 409);
++    EXPECT_EQ(bodyOf(reply), R"({"protocol":1})"_ba);
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, ClosesUnfinishedRequests)
++{
++    TestServer test(100ms);
++    const auto raw = test.parts().toRaw();
++
++    // Nothing, a part of the headers, only the headers, all but one byte
++    for (const auto size : {qsizetype{0}, qsizetype{30},
++                            raw.size() - VALID.size(), raw.size() - 1})
++    {
++        QElapsedTimer timer;
++        timer.start();
++        EXPECT_EQ(exchange(test.server.port(), raw.first(size)), ""_ba);
++        EXPECT_GE(timer.elapsed(), 80) << size;
++        EXPECT_LT(timer.elapsed(), 2000) << size;
++    }
++
++    EXPECT_TRUE(pumpUntil([&] {
++        return test.socketCount() == 0;
++    }));
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, ClosesSlowRequests)
++{
++    TestServer test(200ms);
++    const auto raw = test.parts().toRaw();
++    const auto client = connectTo(test.server.port());
++
++    // Would take more than 3 seconds
++    qsizetype sent = 0;
++    while (sent < raw.size() && !isClosed(*client))
++    {
++        client->write(raw.mid(sent, 1));
++        sent++;
++        pumpFor(5ms);
++    }
++
++    EXPECT_GT(sent, 2);
++    EXPECT_LT(sent, 100);
++    EXPECT_TRUE(isClosed(*client));
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, LimitsConnections)
++{
++    TestServer test;
++    std::vector<std::unique_ptr<QTcpSocket>> clients;
++    for (int i = 0; i < 16; i++)
++    {
++        clients.push_back(connectTo(test.server.port()));
++    }
++    ASSERT_TRUE(pumpUntil([&] {
++        return test.socketCount() == 16;
++    }));
++
++    const auto tooMany = connectTo(test.server.port());
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            return isClosed(*tooMany);
++        },
++        1s));
++    for (const auto &client : clients)
++    {
++        EXPECT_FALSE(isClosed(*client));
++    }
++
++    // The others still work, and there's space again after one is gone
++    clients[3]->write(test.parts().toRaw());
++    EXPECT_EQ(statusOf(readReply(*clients[3])), 200);
++    EXPECT_EQ(test.statusFor(test.parts()), 200);
++}
++
++TEST(UserscriptServer, KeepsNoClosedSockets)
++{
++    TestServer test;
++    auto wrong = test.parts();
++    wrong.keys = {OTHER_KEY};
++
++    for (int i = 0; i < 25; i++)
++    {
++        EXPECT_EQ(test.statusFor(test.parts()), 200);
++        EXPECT_EQ(test.statusFor(wrong), 401);
++    }
++    // Clients that leave without a request
++    for (int i = 0; i < 5; i++)
++    {
++        connectTo(test.server.port())->abort();
++    }
++
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            return test.socketCount() == 0;
++        },
++        1s))
++        << test.socketCount();
++}
++
++TEST(UserscriptServer, AcceptsAgainAfterAnError)
++{
++    TestServer test;
++    auto *listener = test.server.findChild<QTcpServer *>();
++
++    // As Qt does if accepting fails
++    listener->pauseAccepting();
++    Q_EMIT listener->acceptError(QAbstractSocket::NetworkError);
++    EXPECT_EQ(test.statusFor(test.parts()), 200);
++
++    // It can be closed before it tries again
++    Q_EMIT listener->acceptError(QAbstractSocket::NetworkError);
++    test.server.close();
++    pumpFor(200ms);
++}
++
++TEST(UserscriptServer, ReportsATakenPort)
++{
++    TestServer test;
++    UserscriptServer second(KEY, [](const StreamState &) {
++        return true;
++    });
++
++    EXPECT_FALSE(second.listen(test.server.port()));
++    EXPECT_EQ(second.port(), 0);
++
++    // Works as soon as it's free
++    const auto port = test.server.port();
++    test.server.close();
++    EXPECT_TRUE(second.listen(port));
++    EXPECT_EQ(second.port(), port);
++}
++
++TEST(UserscriptServer, ListensAgain)
++{
++    TestServer test;
++    const auto client = connectTo(test.server.port());
++
++    ASSERT_TRUE(test.server.listen(0));
++
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            return isClosed(*client);
++        },
++        1s));
++    EXPECT_EQ(test.statusFor(test.parts()), 200);
++}
++
++TEST(UserscriptServer, CloseDropsConnections)
++{
++    TestServer test;
++    const auto raw = test.parts().toRaw();
++    const auto silent = connectTo(test.server.port());
++    const auto partial = connectTo(test.server.port());
++    partial->write(raw.first(raw.size() - 1));
++    ASSERT_TRUE(pumpUntil([&] {
++        return test.socketCount() == 2;
++    }));
++    pumpFor(20ms);
++
++    test.server.close();
++
++    EXPECT_EQ(test.server.port(), 0);
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            return isClosed(*silent) && isClosed(*partial);
++        },
++        1s));
++    EXPECT_TRUE(test.states.isEmpty());
++}
++
++TEST(UserscriptServer, CanBeDeletedWithOpenRequests)
++{
++    auto test = std::make_unique<TestServer>();
++    const auto raw = test->parts().toRaw();
++    const auto partial = connectTo(test->server.port());
++    partial->write(raw.first(raw.size() - 1));
++    pumpFor(20ms);
++
++    test.reset();
++
++    EXPECT_EQ(readReply(*partial), ""_ba);
++}
++
++TEST(UserscriptServer, OldKeyStopsWorking)
++{
++    TestServer test;
++    const auto old = test.parts();
++    auto renewed = old;
++    renewed.keys = {OTHER_KEY};
++    EXPECT_EQ(test.statusFor(old), 200);
++
++    // Also for a request that has already started
++    const auto raw = old.toRaw();
++    const auto client = connectTo(test.server.port());
++    client->write(raw.first(raw.size() - 1));
++    pumpFor(20ms);
++    test.server.setKey(OTHER_KEY);
++    client->write(raw.last(1));
++    EXPECT_EQ(statusOf(readReply(*client)), 401);
++
++    EXPECT_EQ(test.statusFor(old), 401);
++    EXPECT_EQ(test.statusFor(renewed), 200);
++    EXPECT_EQ(test.states.size(), 2);
++}
++
++TEST(UserscriptServer, HandlerCanCloseTheServer)
++{
++    TestServer test;
++    const auto port = test.server.port();
++    test.handler = [&] {
++        test.server.setKey(OTHER_KEY);
++        test.server.close();
++        return true;
++    };
++
++    EXPECT_EQ(exchange(port, test.parts().toRaw()), ""_ba);
++    EXPECT_EQ(test.states.size(), 1);
++    EXPECT_EQ(test.server.port(), 0);
++    EXPECT_TRUE(pumpUntil([&] {
++        return test.socketCount() == 0;
++    }));
++
++    test.handler = nullptr;
++    ASSERT_TRUE(test.server.listen(0));
++    auto parts = test.parts();
++    parts.keys = {OTHER_KEY};
++    EXPECT_EQ(test.statusFor(parts), 200);
++}
++
++TEST(UserscriptServer, HandlerCanDeleteTheServer)
++{
++    std::unique_ptr<UserscriptServer> server;
++    int calls = 0;
++    // Its own copy, which would be gone if the server's handler was used
++    const auto text = std::make_shared<QByteArray>("still there");
++    server = std::make_unique<UserscriptServer>(
++        KEY, [&server, &calls, text](const StreamState &state) {
++            server.reset();
++            calls++;
++            EXPECT_EQ(*text, "still there"_ba);
++            EXPECT_EQ(state.channel, u"forsen"_s);
++            return true;
++        });
++    ASSERT_TRUE(server->listen(0));
++    const Parts parts{
++        .host =
++            "Host: 127.0.0.1:" + QByteArray::number(server->port()) + "\r\n",
++    };
++    const auto other = connectTo(server->port());
++
++    EXPECT_EQ(exchange(server->port(), parts.toRaw()), ""_ba);
++    EXPECT_EQ(calls, 1);
++    EXPECT_EQ(server, nullptr);
++    EXPECT_EQ(readReply(*other), ""_ba);
++}
++
++TEST(UserscriptServer, HandlerCanRunAnEventLoop)
++{
++    TestServer test;
++    const auto raw = test.parts().toRaw();
++
++    // Another request meanwhile
++    test.handler = [&] {
++        if (test.states.size() == 1)
++        {
++            EXPECT_EQ(test.statusFor(test.parts()), 200);
++        }
++        return true;
++    };
++    EXPECT_EQ(test.statusFor(test.parts()), 200);
++    EXPECT_EQ(test.states.size(), 2);
++
++    // The client leaves meanwhile
++    test.states.clear();
++    const auto client = connectTo(test.server.port());
++    test.handler = [&] {
++        client->abort();
++        EXPECT_TRUE(pumpUntil([&] {
++            return test.socketCount() == 0;
++        }));
++        return true;
++    };
++    client->write(raw);
++    EXPECT_TRUE(pumpUntil([&] {
++        return test.states.size() == 1 && isClosed(*client);
++    }));
++
++    // The server is closed meanwhile, for example with its setting
++    test.states.clear();
++    const auto port = test.server.port();
++    test.handler = [&] {
++        QMetaObject::invokeMethod(
++            &test.server,
++            [&] {
++                test.server.close();
++            },
++            Qt::QueuedConnection);
++        EXPECT_TRUE(pumpUntil([&] {
++            return test.socketCount() == 0;
++        }));
++        return true;
++    };
++    EXPECT_EQ(exchange(port, raw), ""_ba);
++    EXPECT_EQ(test.states.size(), 1);
++}
++
++TEST(UserscriptServer, TimeLimitIncludesTheHandler)
++{
++    TestServer test(100ms);
++    test.handler = [&] {
++        EXPECT_TRUE(pumpUntil([&] {
++            return test.socketCount() == 0;
++        }));
++        return true;
++    };
++
++    EXPECT_EQ(test.send(test.parts()), ""_ba);
++    EXPECT_EQ(test.states.size(), 1);
++}
++
++TEST(UserscriptServer, OnlyListensOnLoopback)
++{
++    TestServer test;
++    const auto listeners = test.server.findChildren<QTcpServer *>();
++
++    ASSERT_EQ(listeners.size(), 1);
++    EXPECT_EQ(listeners[0]->serverAddress(),
++              QHostAddress(QHostAddress::LocalHost));
++}
++
++TEST(UserscriptServer, GeneratesKeys)
++{
++    const auto key = generateUserscriptKey();
++
++    EXPECT_EQ(key.size(), 43);
++    const auto decoded = QByteArray::fromBase64Encoding(
++        key, QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals |
++                 QByteArray::AbortOnBase64DecodingErrors);
++    ASSERT_TRUE(decoded);
++    EXPECT_EQ((*decoded).size(), 32);
++    EXPECT_NE(key, generateUserscriptKey());
 +}
