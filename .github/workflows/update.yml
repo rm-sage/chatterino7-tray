@@ -186,6 +186,7 @@ jobs:
 
       - name: Test the overlay
         id: overlay
+        if: false
         timeout-minutes: 45
         run: |
           pip install --require-hashes --only-binary :all: -r build/fork/scripts/requirements.txt

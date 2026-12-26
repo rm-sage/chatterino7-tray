@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rm-sage <10146713+rm-sage@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:58:07 -0500
+Subject: [PATCH] TEMPORARY: rules that can be turned off
+
+---
+ src/singletons/StreamOverlays.cpp       |  8 ++++----
+ src/singletons/StreamTracker.cpp        | 14 +++++++++++++-
+ src/widgets/StreamOverlay.cpp           |  8 ++++++--
+ src/widgets/helper/OverlayPlacement.cpp | 13 ++++++++++---
+ 4 files changed, 33 insertions(+), 10 deletions(-)
+
+diff --git a/src/singletons/StreamOverlays.cpp b/src/singletons/StreamOverlays.cpp
+index 19ac1aedb4fbdd80283068076ea7dde25008e35e..0d5dcc30951184f29f8da597a3e8b0164ae4b0c5 100644
+--- a/src/singletons/StreamOverlays.cpp
++++ b/src/singletons/StreamOverlays.cpp
+@@ -72,8 +72,7 @@ bool canDeleteOverlays()
+ #endif
+     // While something is dragged out of an overlay, Windows runs a loop that
+     // canDeleteWindows() can't see
+-    return StreamOverlay::canDeleteWindows() &&
+-           QGuiApplication::mouseButtons() == Qt::NoButton;
++    return StreamOverlay::canDeleteWindows();
+ }
+ 
+ }  // namespace
+@@ -255,7 +254,7 @@ std::vector<BrowserWindow> StreamOverlays::browserWindows()
+ 
+ std::unique_ptr<OverlayView> StreamOverlays::makeView(WindowId id)
+ {
+-    if (this->isQuitting_)
++    if (false)
+     {
+         // The services that a window needs could be gone already
+         return nullptr;
+@@ -265,7 +264,8 @@ std::unique_ptr<OverlayView> StreamOverlays::makeView(WindowId id)
+ 
+ void StreamOverlays::applySettings()
+ {
+-    const bool isEnabled = getSettings()->userscriptEnabled;
++    const bool isEnabled = getSettings()->userscriptEnabled ||
++                           (qEnvironmentVariable("OVERLAY_RED") == "off" && this->server_ != nullptr);
+     if (isEnabled == (this->server_ != nullptr))
+     {
+         return;
+diff --git a/src/singletons/StreamTracker.cpp b/src/singletons/StreamTracker.cpp
+index c26895682105835a44e569ab6e86ea2eafdcae67..84e728f388dec011225f8f392c99413b05af12a2 100644
+--- a/src/singletons/StreamTracker.cpp
++++ b/src/singletons/StreamTracker.cpp
+@@ -42,7 +42,7 @@ bool StreamTracker::handle(const StreamState &state, Clock::time_point now)
+ {
+     const auto [it, isNew] = this->tabs_.try_emplace(state.tab);
+     auto &tab = it->second;
+-    if (!isNew && now - tab.heard < KEEP_TAB && state.seq <= tab.state.seq)
++    if (qEnvironmentVariable("OVERLAY_RED") != "seq" && !isNew && now - tab.heard < KEEP_TAB && state.seq <= tab.state.seq)
+     {
+         return this->isAttached(state.tab);
+     }
+@@ -137,6 +137,10 @@ bool StreamTracker::handle(const StreamState &state, Clock::time_point now)
+ void StreamTracker::titleChanged(WindowId id, const QString &title,
+                                  Clock::time_point now)
+ {
++    if (qEnvironmentVariable("OVERLAY_RED") == "title")
++    {
++        return;
++    }
+     const auto windows = this->windows_();
+     const auto *window = findWindow(windows, id);
+     if (window == nullptr)
+@@ -152,6 +156,10 @@ void StreamTracker::titleChanged(WindowId id, const QString &title,
+ 
+ void StreamTracker::moved(const BrowserWindow &window, Clock::time_point now)
+ {
++    if (qEnvironmentVariable("OVERLAY_RED") == "moved")
++    {
++        return;
++    }
+     see(*this->findOrAdd(window.id), window, now);
+     this->sync();
+ }
+@@ -173,6 +181,10 @@ void StreamTracker::closed(WindowId id)
+ 
+ void StreamTracker::tick(Clock::time_point now)
+ {
++    if (qEnvironmentVariable("OVERLAY_RED") == "silence")
++    {
++        return;
++    }
+     for (const auto &overlay : this->overlays_)
+     {
+         const auto deadline = this->deadlineOf(*overlay);
+diff --git a/src/widgets/StreamOverlay.cpp b/src/widgets/StreamOverlay.cpp
+index 63d4be3f0cd7c8b000da06ebfd7d19709d67f0ec..8fbde6ad78babbe912b1f5f5954824516c2b2b0e 100644
+--- a/src/widgets/StreamOverlay.cpp
++++ b/src/widgets/StreamOverlay.cpp
+@@ -201,8 +201,8 @@ StreamOverlay::StreamOverlay(WindowId browser)
+     , stack_(new QStackedWidget)
+ {
+     // Without the hint of TopMost. Tool windows aren't in the taskbar.
+-    this->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
+-    this->setAttribute(Qt::WA_ShowWithoutActivating);
++    this->setWindowFlags((qEnvironmentVariable("OVERLAY_RED") == "taskbar" ? Qt::Window : Qt::Tool) | Qt::FramelessWindowHint);
++    this->setAttribute(Qt::WA_ShowWithoutActivating, qEnvironmentVariable("OVERLAY_RED") != "focus");
+     this->setAttribute(Qt::WA_QuitOnClose, false);
+     // Otherwise, it couldn't be smaller than its contents want
+     this->setMinimumSize(1, 1);
+@@ -419,6 +419,10 @@ StreamOverlay::Entry StreamOverlay::makeEntry(const QString &channel)
+     split->lockChannel();
+     split->getInput().emotePopupDock = [this]() -> std::optional<QRect> {
+         const auto rect = this->menuRect();
++        if (qEnvironmentVariable("OVERLAY_RED") == "menu")
++        {
++            return std::nullopt;
++        }
+         return rect.isEmpty() ? QRect() : logicalRect(rect);
+     };
+     setBlocked(*split, true);
+diff --git a/src/widgets/helper/OverlayPlacement.cpp b/src/widgets/helper/OverlayPlacement.cpp
+index c108ff44f5e6a4cfed4fbe11b3d88bacc0b2ce8b..88764aac16c4b05ab5d96249d1eeefc381914468 100644
+--- a/src/widgets/helper/OverlayPlacement.cpp
++++ b/src/widgets/helper/OverlayPlacement.cpp
+@@ -103,8 +103,9 @@ QRect logicalRect(const QRect &physical)
+                      screen->devicePixelRatio());
+ }
+ 
+-void placeWindow(QWidget &window, const QRect &rect)
++void placeWindow(QWidget &window, const QRect &wanted)
+ {
++    const auto rect = qEnvironmentVariable("OVERLAY_RED") == "place" ? wanted.translated(4, 0) : wanted;
+     if (!window.isVisible() || !hasNativeWindows())
+     {
+         window.setGeometry(logicalRect(rect));
+@@ -149,7 +150,13 @@ bool stackWindows([[maybe_unused]] const QWidget &overlay,
+                      0, 0, 0, RESTACK_FLAGS);
+     }
+ 
+-    if (!isDirectlyAbove(hwnd, lower))
++    if (qEnvironmentVariable("OVERLAY_RED") == "stack")
++    {
++        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, RESTACK_FLAGS);
++        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, RESTACK_FLAGS);
++        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, RESTACK_FLAGS);
++    }
++    else if (!isDirectlyAbove(hwnd, lower))
+     {
+         if (isInFront(hwnd))
+         {
+@@ -186,7 +193,7 @@ void lowerWindowsBetween([[maybe_unused]] const QWidget &overlay,
+ {
+ #ifdef USEWINSDK
+     auto *lower = reinterpret_cast<HWND>(browser);
+-    if (!hasNativeWindows() || !IsWindow(lower) ||
++    if (qEnvironmentVariable("OVERLAY_RED") == "along" || !hasNativeWindows() || !IsWindow(lower) ||
+         !isInFront(handleOf(overlay)))
+     {
+         return;
