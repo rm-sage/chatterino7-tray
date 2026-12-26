@@ -140,6 +140,8 @@
 
   /** Chosen in the menu, for as long as the page is open */
   let wantsTwitchChat = false;
+  /** Between "Enter key" in the menu and its question */
+  let isAboutToAsk = false;
   /** Between `pagehide` and `pageshow` */
   let isLeft = false;
   let lastName;
@@ -165,12 +167,14 @@
     if (visible && channel) {
       clearSince = isCovered(chat, column) ? null : clearSince ?? now;
       // Such a title doesn't tell which tab is in front. If this tab is closed
-      // again, its chat could stay over the next one.
-      const isTitleMissing = ['', 'Twitch'].includes(document.title) &&
+      // again, its chat could stay over the next one. Twitch puts the number of
+      // notifications in front.
+      const title = document.title.replace(/^\(\d+\+?\)\s+/, '');
+      const isTitleMissing = ['', 'Twitch'].includes(title) &&
           now - nameChangedAt < TITLE_LIMIT;
-      show = !wantsTwitchChat && !document.fullscreenElement &&
-          !isTitleMissing && clearSince !== null &&
-          now - clearSince >= CLEAR_TIME;
+      show = !wantsTwitchChat && !isAboutToAsk &&
+          !document.fullscreenElement && !isTitleMissing &&
+          clearSince !== null && now - clearSince >= CLEAR_TIME;
     }
 
     const {x, y, width, height} = channel ? chat.getBoundingClientRect() :
@@ -226,6 +230,8 @@
   const ASK_INTERVAL = 60000;
   /** A page that stays visible for this time wasn't left, closed or reloaded */
   const CANCEL_TIME = 2000;
+  /** How long Chatterino has to hide its chat, which could cover the question */
+  const HIDE_TIME = 250;
 
   let seq = 0;
   /** The last message that was sent: {text, at, visible} */
@@ -268,6 +274,19 @@
       }
       question = `That isn't the whole key. ${KEY_QUESTION}`;
     }
+  }
+
+  /** The question stops the page, so it can't tell Chatterino anything then */
+  function enterKeyFromMenu() {
+    if (isAboutToAsk) {
+      return;
+    }
+    isAboutToAsk = true;
+    update();
+    setTimeout(() => {
+      isAboutToAsk = false;
+      enterKey();
+    }, HIDE_TIME);
   }
 
   function handleAnswer({status, responseText}, connection) {
@@ -421,8 +440,8 @@
     observe(parts);
     noticeMove();
     const state = describe(parts, now);
-    if (state.channel && state.visible && !GM_getValue('connection') &&
-        !GM_getValue('wasAsked') &&
+    if (state.channel && state.visible && !isAboutToAsk &&
+        !GM_getValue('connection') && !GM_getValue('wasAsked') &&
         // Also if the clock was set back
         Math.abs(Date.now() - GM_getValue('askedAt', 0)) >= ASK_INTERVAL) {
       enterKey();
@@ -455,7 +474,7 @@
   }
 
   registerSwitch();
-  GM_registerMenuCommand('Enter key', enterKey, {id: 'key'});
+  GM_registerMenuCommand('Enter key', enterKeyFromMenu, {id: 'key'});
 
   for (const event of ['scroll', 'resize', 'transitionend', 'fullscreenchange']) {
     window.addEventListener(event, schedule, {capture: true, passive: true});
