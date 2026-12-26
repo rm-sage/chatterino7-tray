@@ -15,16 +15,17 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/util/StreamState.hpp            |   62 ++
  src/widgets/dialogs/EmotePopup.cpp  |   26 +-
  src/widgets/dialogs/EmotePopup.hpp  |   13 +-
+ src/widgets/helper/ChannelView.cpp  |    5 +
  src/widgets/splits/Split.cpp        |   14 +
  src/widgets/splits/Split.hpp        |    4 +
- src/widgets/splits/SplitInput.cpp   |   38 +-
- src/widgets/splits/SplitInput.hpp   |   14 +
+ src/widgets/splits/SplitInput.cpp   |   51 +-
+ src/widgets/splits/SplitInput.hpp   |   17 +
  tests/CMakeLists.txt                |    3 +
  tests/src/BrowserWindows.cpp        |  451 +++++++++++
- tests/src/SplitInput.cpp            |  233 ++++++
+ tests/src/SplitInput.cpp            |  328 ++++++++
  tests/src/StreamState.cpp           |  356 +++++++++
  tests/src/UserscriptServer.cpp      | 1084 +++++++++++++++++++++++++++
- 19 files changed, 3244 insertions(+), 6 deletions(-)
+ 20 files changed, 3360 insertions(+), 6 deletions(-)
  create mode 100644 src/singletons/UserscriptServer.cpp
  create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
@@ -1218,6 +1219,22 @@ index 14f955b49aef50cf4933b14273d08e40349f84e7..915b81bc930a598ac0ee7f3da99d31ec
      ChannelView *globalEmotesView_{};
      ChannelView *channelEmotesView_{};
      ChannelView *subEmotesView_{};
+diff --git a/src/widgets/helper/ChannelView.cpp b/src/widgets/helper/ChannelView.cpp
+index 9c80bf4808c620ea2131a96f37bcc0013691b191..912a163b4bf3aca2485bb242dd39902010725012 100644
+--- a/src/widgets/helper/ChannelView.cpp
++++ b/src/widgets/helper/ChannelView.cpp
+@@ -3167,6 +3167,11 @@ void ChannelView::addCommandExecutionContextMenuItems(
+ 
+         cmdMenu->addAction(cmd.name, [this, layout, cmd, inputText,
+                                       elementCopyText] {
++            if (this->split_ && this->split_->getInput().sendBlocked)
++            {
++                return;
++            }
++
+             /* Search popups and user message history's underlyingChannels aren't of type TwitchChannel, but
+              * we would still like to execute commands from them. Use their source channel instead if applicable. */
+             ChannelPtr channel = this->inferChannel(*layout->getMessage());
 diff --git a/src/widgets/splits/Split.cpp b/src/widgets/splits/Split.cpp
 index 63c0beb26e6e10ce6525a711f99853d5a262abc8..67c39a26b14e015e3c9bfbc55441646ff1f5a31b 100644
 --- a/src/widgets/splits/Split.cpp
@@ -1280,10 +1297,10 @@ index cc877d15ac457e510ced6dec11ecd6db85f099cf..38fbcad2f08bc7d17b06380a274af064
      bool moderationMode_{};
      bool isTopRightSplit_{};
 diff --git a/src/widgets/splits/SplitInput.cpp b/src/widgets/splits/SplitInput.cpp
-index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..6391e328ef5829c7771daabf1bcb5a6e9e9c98c2 100644
+index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..d432be913671dd08b1525097268cefcf4b49c87a 100644
 --- a/src/widgets/splits/SplitInput.cpp
 +++ b/src/widgets/splits/SplitInput.cpp
-@@ -527,11 +527,38 @@ void SplitInput::updateCancelReplyButton()
+@@ -527,11 +527,51 @@ void SplitInput::updateCancelReplyButton()
      this->ui_.cancelReplyButton->setFixedWidth(int(20 * scale));
  }
  
@@ -1315,6 +1332,19 @@ index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..6391e328ef5829c7771daabf1bcb5a6e
 +    {
 +        return;
 +    }
++    if (dock)
++    {
++        // The dock only has room for one of the split's menus
++        for (auto *other : this->split_->findChildren<SplitInput *>())
++        {
++            if (other != this && other->emotePopup_ &&
++                other->emotePopup_->isDocked())
++            {
++                other->emotePopup_->close();
++                other->emotePopup_.clear();
++            }
++        }
++    }
 +
      if (!this->emotePopup_)
      {
@@ -1323,7 +1353,7 @@ index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..6391e328ef5829c7771daabf1bcb5a6e
          this->emotePopup_->setAttribute(Qt::WA_DeleteOnClose);
  
          // The EmotePopup is closed & destroyed when this is destroyed, meaning it's safe to ignore this connection
-@@ -556,6 +583,10 @@ void SplitInput::openEmotePopup()
+@@ -556,6 +596,10 @@ void SplitInput::openEmotePopup()
      }
  
      this->emotePopup_->loadChannel(this->split_->getSelectedChannel());
@@ -1334,7 +1364,7 @@ index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..6391e328ef5829c7771daabf1bcb5a6e
      this->emotePopup_->show();
      this->emotePopup_->raise();
      this->emotePopup_->activateWindow();
-@@ -563,6 +594,11 @@ void SplitInput::openEmotePopup()
+@@ -563,6 +607,11 @@ void SplitInput::openEmotePopup()
  
  QString SplitInput::handleSendMessage(const std::vector<QString> &arguments)
  {
@@ -1347,7 +1377,7 @@ index a7c5d231f7d2553cc5208f9b79c6472997ba8df0..6391e328ef5829c7771daabf1bcb5a6e
      if (this->replyTarget_)
      {
 diff --git a/src/widgets/splits/SplitInput.hpp b/src/widgets/splits/SplitInput.hpp
-index c36c7d3940c3d39aa05bb48183221dcec5ed3b9e..1d578430cd6330a9d06af9c51ae4b50d510a8dd7 100644
+index c36c7d3940c3d39aa05bb48183221dcec5ed3b9e..fff2602ca33339870cf84dbdd6706501e435be71 100644
 --- a/src/widgets/splits/SplitInput.hpp
 +++ b/src/widgets/splits/SplitInput.hpp
 @@ -17,7 +17,9 @@
@@ -1360,10 +1390,13 @@ index c36c7d3940c3d39aa05bb48183221dcec5ed3b9e..1d578430cd6330a9d06af9c51ae4b50d
  
  class QMimeData;
  
-@@ -99,6 +101,18 @@ public:
+@@ -99,6 +101,21 @@ public:
      std::optional<bool> checkSpellingOverride() const;
      void setCheckSpellingOverride(std::optional<bool> override);
  
++    /// The menu opened from this input, which isn't always the split's own:
++    /// reply popups have one too. At most one of the split's inputs
++    /// (`split->findChildren<SplitInput *>()`) has a docked menu.
 +    /// May be null. The menu deletes itself when closed: don't keep the pointer
 +    EmotePopup *emotePopup() const;
 +
@@ -1851,31 +1884,38 @@ index 0000000000000000000000000000000000000000..8c6921b2dc2d274f0ae5fe6d036bf606
 +    EXPECT_FALSE(titleBelongsTo(window, "Twitch"));
 +}
 diff --git a/tests/src/SplitInput.cpp b/tests/src/SplitInput.cpp
-index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f39b3c532 100644
+index 3775a2ef91010b01443dbe0afc5865ad0b96d231..28d74b543961d326ba6cca0aa5316d60e11a71c4 100644
 --- a/tests/src/SplitInput.cpp
 +++ b/tests/src/SplitInput.cpp
-@@ -9,6 +9,7 @@
+@@ -9,8 +9,10 @@
  #include "controllers/commands/Command.hpp"
  #include "controllers/commands/CommandController.hpp"
  #include "controllers/completion/TabCompletionModel.hpp"
 +#include "controllers/hotkeys/Hotkey.hpp"
  #include "controllers/hotkeys/HotkeyController.hpp"
  #include "controllers/plugins/PluginController.hpp"
++#include "messages/MessageBuilder.hpp"
  #include "mocks/BaseApplication.hpp"
-@@ -24,16 +25,29 @@
+ #include "mocks/Channel.hpp"
+ #include "mocks/EmoteController.hpp"
+@@ -24,16 +26,33 @@
  #include "singletons/Theme.hpp"
  #include "singletons/WindowManager.hpp"
  #include "Test.hpp"
 +#include "widgets/BaseWindow.hpp"
 +#include "widgets/dialogs/EmotePopup.hpp"
++#include "widgets/helper/ChannelView.hpp"
  #include "widgets/helper/ResizingTextEdit.hpp"
  #include "widgets/Notebook.hpp"
  #include "widgets/splits/Split.hpp"
  
++#include <QAction>
  #include <QApplication>
 +#include <QCloseEvent>
  #include <QCompleter>
  #include <QDebug>
++#include <QMenu>
++#include <QMouseEvent>
 +#include <QPointer>
 +#include <QShortcut>
  #include <QString>
@@ -1892,7 +1932,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
  
  using namespace chatterino;
  using ::testing::Exactly;
-@@ -117,10 +131,25 @@ public:
+@@ -117,10 +136,25 @@ public:
      mock::EmoteController emotes;
  };
  
@@ -1918,7 +1958,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
      using SplitInput::SplitInput;
  
      void undoInput()
-@@ -129,6 +158,44 @@ public:
+@@ -129,6 +163,44 @@ public:
      }
  };
  
@@ -1963,7 +2003,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
  class SplitInputCompletionTest : public ::testing::Test
  {
  public:
-@@ -137,6 +204,20 @@ public:
+@@ -137,6 +209,20 @@ public:
      TestSplitInput input{&this->split};
  };
  
@@ -1984,7 +2024,7 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
  class SplitInputTest
      : public ::testing::TestWithParam<std::tuple<QString, QString>>
  {
-@@ -198,6 +279,158 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
+@@ -198,6 +284,248 @@ TEST_F(SplitInputCompletionTest, TabCompletionPreservesUndoHistory)
      EXPECT_TRUE(edit.toPlainText().isEmpty());
  }
  
@@ -2033,6 +2073,49 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
 +    split.getInput().sendBlocked = false;
 +    Q_EMIT(*shortcut)->activated();
 +    EXPECT_EQ(std::vector<QString>{"say hello"}, channel->sent);
++}
++
++TEST_F(SplitInputCompletionTest, BlockedSendStopsMessageMenuCommand)
++{
++    // As in SplitInputEmoteMenuTest
++    QApplication::setQuitOnLastWindowClosed(false);
++    this->mockApplication.commands.items.append(
++        Command{"/say2", "{input.text}", true});
++    auto channel = std::make_shared<RecordingChannel>();
++    this->split.setChannel(ChannelPtr(channel));
++    channel->addMessage(makeSystemMessage("message"), MessageContext::Repost);
++    this->split.getInput().insertText("hello");
++
++    // Messages have no height while the split is hidden, so the first one is
++    // only found above the top
++    auto &view = this->split.getChannelView();
++    const QPointF pos(0, -1);
++    QMouseEvent press(QEvent::MouseButtonPress, pos, pos, Qt::RightButton,
++                      Qt::RightButton, Qt::NoModifier);
++    QApplication::sendEvent(&view, &press);
++    QMouseEvent release(QEvent::MouseButtonRelease, pos, pos, Qt::RightButton,
++                        Qt::NoButton, Qt::NoModifier);
++    QApplication::sendEvent(&view, &release);
++
++    auto *menu = view.findChild<QMenu *>(QString(), Qt::FindDirectChildrenOnly);
++    ASSERT_NE(nullptr, menu);
++    const auto actions = menu->findChildren<QAction *>();
++    const auto command =
++        std::ranges::find_if(actions, [](const QAction *it) {
++            return it->text() == "/say2";
++        });
++    ASSERT_TRUE(command != actions.end());
++
++    // The menu is open already
++    this->split.getInput().sendBlocked = true;
++    (*command)->trigger();
++    EXPECT_TRUE(channel->sent.empty());
++
++    this->split.getInput().sendBlocked = false;
++    (*command)->trigger();
++    EXPECT_EQ(std::vector<QString>{"hello"}, channel->sent);
++
++    menu->close();
 +}
 +
 +TEST_F(SplitInputCompletionTest, LockedChannelHasNoDialog)
@@ -2111,6 +2194,50 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
 +    EXPECT_TRUE(this->input.emotePopup()->isDocked());
 +}
 +
++TEST_F(SplitInputEmoteMenuTest, DocksOnePerSplit)
++{
++    std::optional<QRect> dock = QRect(20, 30, 500, 600);
++    this->split.getInput().emotePopupDock = [&] {
++        return dock;
++    };
++    // Like ReplyThreadPopup
++    QWidget popup(&this->split, Qt::Window);
++    TestSplitInput reply(&popup, &this->split, &this->split.getChannelView(),
++                         false);
++
++    this->input.openEmotePopup();
++    const QPointer<EmotePopup> first = this->input.emotePopup();
++    ASSERT_FALSE(first.isNull());
++
++    reply.openEmotePopup();
++    EXPECT_FALSE(first->isVisible());
++    EXPECT_EQ(nullptr, this->input.emotePopup());
++    const QPointer<EmotePopup> second = reply.emotePopup();
++    ASSERT_FALSE(second.isNull());
++    EXPECT_TRUE(second->isVisible());
++
++    this->input.openEmotePopup();
++    EXPECT_FALSE(second->isVisible());
++    EXPECT_EQ(nullptr, reply.emotePopup());
++    ASSERT_NE(nullptr, this->input.emotePopup());
++    EXPECT_TRUE(this->input.emotePopup()->isVisible());
++
++    // Normal menus don't close each other and aren't closed by a docked one
++    dock = std::nullopt;
++    this->input.openEmotePopup();
++    reply.openEmotePopup();
++    const QPointer<EmotePopup> normal = this->input.emotePopup();
++    ASSERT_FALSE(normal.isNull());
++    EXPECT_TRUE(normal->isVisible());
++
++    dock = QRect(20, 30, 500, 600);
++    reply.openEmotePopup();
++    ASSERT_NE(nullptr, reply.emotePopup());
++    EXPECT_TRUE(reply.emotePopup()->isDocked());
++    EXPECT_EQ(normal.data(), this->input.emotePopup());
++    EXPECT_TRUE(normal->isVisible());
++}
++
 +TEST_F(SplitInputEmoteMenuTest, IsUnchangedWithoutDock)
 +{
 +    this->input.openEmotePopup();
@@ -2131,8 +2258,11 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..435bc5a21c19800a07c155802d37667f
 +    auto &windows = this->mockApplication.windowManager;
 +    const auto before = windows.emotePopupBounds();
 +
-+    TestEmotePopup docked(nullptr, QRect(20, 30, 500, 600));
++    const QRect dock(20, 30, 500, 600);
++    TestEmotePopup docked(nullptr, dock);
 +    docked.showAndClose();
++    // On Windows, the first show applies the initial bounds
++    EXPECT_EQ(dock, docked.geometry());
 +    EXPECT_EQ(before, windows.emotePopupBounds());
 +
 +    TestEmotePopup normal;

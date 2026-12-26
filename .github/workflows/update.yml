@@ -326,8 +326,10 @@ jobs:
           # Ours in upstream's SplitInput.cpp, where they could get lost alone
           our_tests='CompletionTest.BlockedSendKeepsTheText
               CompletionTest.BlockedSendStopsRunCommand
+              CompletionTest.BlockedSendStopsMessageMenuCommand
               CompletionTest.LockedChannelHasNoDialog
               EmoteMenuTest.Docks EmoteMenuTest.IsUnchangedWithoutDock
+              EmoteMenuTest.DocksOnePerSplit
               EmoteMenuTest.DoesntSaveDockedBounds'
           for attempt in 1 2 3; do
               failed=
