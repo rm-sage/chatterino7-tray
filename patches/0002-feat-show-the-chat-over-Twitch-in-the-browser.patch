@@ -22,15 +22,15 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/util/BrowserWindows.hpp               |   79 +
  src/util/StreamState.cpp                  |  220 ++
  src/util/StreamState.hpp                  |   62 +
- src/widgets/StreamOverlay.cpp             |  792 +++++++
+ src/widgets/StreamOverlay.cpp             |  804 +++++++
  src/widgets/StreamOverlay.hpp             |  117 +
  src/widgets/buttons/Button.cpp            |    3 +-
  src/widgets/dialogs/EmotePopup.cpp        |   26 +-
  src/widgets/dialogs/EmotePopup.hpp        |   13 +-
  src/widgets/helper/ChannelView.cpp        |   21 +
  src/widgets/helper/ChannelView.hpp        |    1 +
- src/widgets/helper/OverlayPlacement.cpp   |  186 ++
- src/widgets/helper/OverlayPlacement.hpp   |   44 +
+ src/widgets/helper/OverlayPlacement.cpp   |  220 ++
+ src/widgets/helper/OverlayPlacement.hpp   |   52 +
  src/widgets/settingspages/GeneralPage.cpp |   61 +
  src/widgets/splits/Split.cpp              |   18 +
  src/widgets/splits/Split.hpp              |    4 +
@@ -47,7 +47,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 11719 insertions(+), 7 deletions(-)
+ 42 files changed, 11773 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -3578,10 +3578,10 @@ index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc
 +}  // namespace chatterino
 diff --git a/src/widgets/StreamOverlay.cpp b/src/widgets/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..18e0b18b6f1ef6d70d424f2e166babe826d11fce
+index 0000000000000000000000000000000000000000..63d4be3f0cd7c8b000da06ebfd7d19709d67f0ec
 --- /dev/null
 +++ b/src/widgets/StreamOverlay.cpp
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,804 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -3631,6 +3631,10 @@ index 0000000000000000000000000000000000000000..18e0b18b6f1ef6d70d424f2e166babe8
 +// In logical pixels
 +constexpr int MENU_SIZE = 300;
 +constexpr int MIN_MENU_SIZE = 150;
++
++/// How long the browser window has to take its place below the overlay. It
++/// usually needs about 10 ms.
++constexpr auto BROWSER_MOVE_TIME = 100ms;
 +
 +/// Unlike QWidget::isAncestorOf(), this also looks beyond the widget's window
 +bool belongsTo(const QWidget *widget, const QWidget *ancestor)
@@ -3879,7 +3883,15 @@ index 0000000000000000000000000000000000000000..18e0b18b6f1ef6d70d424f2e166babe8
 +{
 +    if (this->isVisible())
 +    {
-+        stackWindows(*this, this->browser_, this->visibleMenu());
++        if (stackWindows(*this, this->browser_, this->visibleMenu()))
++        {
++            QTimer::singleShot(BROWSER_MOVE_TIME, this, [this] {
++                if (this->isVisible())
++                {
++                    lowerWindowsBetween(*this, this->browser_);
++                }
++            });
++        }
 +    }
 +}
 +
@@ -4661,10 +4673,10 @@ index a23b002a02a48115e61ab4688a4dad19acf2f51c..d8b0ac2c4a3b828d80a424643866b877
  
 diff --git a/src/widgets/helper/OverlayPlacement.cpp b/src/widgets/helper/OverlayPlacement.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda19e3451ba
+index 0000000000000000000000000000000000000000..c108ff44f5e6a4cfed4fbe11b3d88bacc0b2ce8b
 --- /dev/null
 +++ b/src/widgets/helper/OverlayPlacement.cpp
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,220 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -4677,6 +4689,9 @@ index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda1
 +
 +#ifdef USEWINSDK
 +#    include <Windows.h>
++
++#    include <optional>
++#    include <vector>
 +#endif
 +
 +namespace {
@@ -4695,23 +4710,30 @@ index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda1
 +    return reinterpret_cast<HWND>(window.winId());
 +}
 +
-+/// Whether nothing visible is between the two, except for windows that belong
-+/// to the lower one
-+bool isDirectlyAbove(HWND upper, HWND lower)
++/// The visible windows between the two from top to bottom, without those that
++/// belong to the lower one. Nothing if the order is the other way around.
++std::optional<std::vector<HWND>> windowsBetween(HWND upper, HWND lower)
 +{
++    std::vector<HWND> between;
 +    for (auto *hwnd = GetWindow(upper, GW_HWNDNEXT); hwnd != nullptr;
 +         hwnd = GetWindow(hwnd, GW_HWNDNEXT))
 +    {
 +        if (hwnd == lower)
 +        {
-+            return true;
++            return between;
 +        }
 +        if (IsWindowVisible(hwnd) && GetAncestor(hwnd, GA_ROOTOWNER) != lower)
 +        {
-+            return false;
++            between.push_back(hwnd);
 +        }
 +    }
-+    return false;
++    return std::nullopt;
++}
++
++bool isDirectlyAbove(HWND upper, HWND lower)
++{
++    const auto between = windowsBetween(upper, lower);
++    return between && between->empty();
 +}
 +
 +/// Whether the user is in the overlay or in one of its windows
@@ -4787,15 +4809,16 @@ index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda1
 +#endif
 +}
 +
-+void stackWindows([[maybe_unused]] const QWidget &overlay,
++bool stackWindows([[maybe_unused]] const QWidget &overlay,
 +                  [[maybe_unused]] WindowId browser,
 +                  [[maybe_unused]] const QWidget *menu)
 +{
++    bool isBrowserAsked = false;
 +#ifdef USEWINSDK
 +    auto *lower = reinterpret_cast<HWND>(browser);
 +    if (!hasNativeWindows() || !IsWindow(lower))
 +    {
-+        return;
++        return false;
 +    }
 +
 +    auto *hwnd = handleOf(overlay);
@@ -4812,6 +4835,7 @@ index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda1
 +            // Bring the browser along, or this would float over a third window
 +            SetWindowPos(lower, hwnd, 0, 0, 0, 0,
 +                         RESTACK_FLAGS | SWP_ASYNCWINDOWPOS);
++            isBrowserAsked = true;
 +        }
 +        else
 +        {
@@ -4831,6 +4855,28 @@ index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda1
 +        auto *above = GetWindow(hwnd, GW_HWNDPREV);
 +        SetWindowPos(handleOf(*menu), above == nullptr ? HWND_TOP : above, 0, 0,
 +                     0, 0, RESTACK_FLAGS);
++    }
++#endif
++    return isBrowserAsked;
++}
++
++void lowerWindowsBetween([[maybe_unused]] const QWidget &overlay,
++                         [[maybe_unused]] WindowId browser)
++{
++#ifdef USEWINSDK
++    auto *lower = reinterpret_cast<HWND>(browser);
++    if (!hasNativeWindows() || !IsWindow(lower) ||
++        !isInFront(handleOf(overlay)))
++    {
++        return;
++    }
++    auto between = windowsBetween(handleOf(overlay), lower);
++    // From the lowest one, so that they keep their order
++    while (between && !between->empty())
++    {
++        SetWindowPos(between->back(), lower, 0, 0, 0, 0,
++                     RESTACK_FLAGS | SWP_ASYNCWINDOWPOS);
++        between->pop_back();
 +    }
 +#endif
 +}
@@ -4853,10 +4899,10 @@ index 0000000000000000000000000000000000000000..36fc89f75c8d9a5d64f778637b6bbda1
 +}  // namespace chatterino
 diff --git a/src/widgets/helper/OverlayPlacement.hpp b/src/widgets/helper/OverlayPlacement.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6dbab690a58fdccb0675a309aa920f236983eb0e
+index 0000000000000000000000000000000000000000..0ea5a450f649c0cc2baa4b19b3c3172ecc01fa9f
 --- /dev/null
 +++ b/src/widgets/helper/OverlayPlacement.hpp
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,52 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -4888,9 +4934,17 @@ index 0000000000000000000000000000000000000000..6dbab690a58fdccb0675a309aa920f23
 +void placeWindow(QWidget &window, const QRect &rect);
 +
 +/// Puts the overlay directly above the browser window, and its emote menu, if
-+/// there's one, directly above the overlay
-+void stackWindows(const QWidget &overlay, WindowId browser,
++/// there's one, directly above the overlay. If the user is in the overlay, it's
++/// the browser that has to move.
++///
++/// @returns whether the browser window has been asked to do that
++bool stackWindows(const QWidget &overlay, WindowId browser,
 +                  const QWidget *menu);
++
++/// For when it hasn't moved. Windows can ignore that call without an error, for
++/// example with Firefox. Moves the windows between the two below the browser
++/// window instead, which leads to the same order.
++void lowerWindowsBetween(const QWidget &overlay, WindowId browser);
 +
 +/// If the user is in the overlay or one of its windows, `target` gets the
 +/// keyboard, or the desktop if that window is gone or minimized.
