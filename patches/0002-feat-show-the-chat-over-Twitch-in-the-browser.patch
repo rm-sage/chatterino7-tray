@@ -8,6 +8,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/CMakeLists.txt                  |    6 +
  src/singletons/UserscriptServer.cpp |  367 +++++++++
  src/singletons/UserscriptServer.hpp |   64 ++
+ src/singletons/WindowManager.cpp    |    2 +-
  src/util/BrowserWindows.cpp         |  219 ++++++
  src/util/BrowserWindows.hpp         |   74 ++
  src/util/StreamState.cpp            |  220 ++++++
@@ -23,7 +24,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/SplitInput.cpp            |  208 +++++
  tests/src/StreamState.cpp           |  356 +++++++++
  tests/src/UserscriptServer.cpp      | 1084 +++++++++++++++++++++++++++
- 18 files changed, 3218 insertions(+), 5 deletions(-)
+ 19 files changed, 3219 insertions(+), 6 deletions(-)
  create mode 100644 src/singletons/UserscriptServer.cpp
  create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
@@ -508,6 +509,19 @@ index 0000000000000000000000000000000000000000..ac281953f25bd0d6e6834c31bfe6c098
 +QByteArray generateUserscriptKey();
 +
 +}  // namespace chatterino
+diff --git a/src/singletons/WindowManager.cpp b/src/singletons/WindowManager.cpp
+index 297fafd8b203022df657562f68dfeaae15c418fa..9e6df267eaba537c5b6980477838c77e488ed770 100644
+--- a/src/singletons/WindowManager.cpp
++++ b/src/singletons/WindowManager.cpp
+@@ -197,7 +197,7 @@ WindowManager::WindowManager(const Args &appArgs_, const Paths &paths,
+     this->repaintVisibleChatWidgetsListener.add(
+         this->themes.repaintVisibleChatWidgets_);
+ 
+-    this->saveTimer = new QTimer;
++    this->saveTimer = new QTimer(this);
+ 
+     this->saveTimer->setSingleShot(true);
+ 
 diff --git a/src/util/BrowserWindows.cpp b/src/util/BrowserWindows.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..71355215aaded4aeb89737397044c986d15c06d0
