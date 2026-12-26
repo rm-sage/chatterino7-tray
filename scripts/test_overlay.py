@@ -408,6 +408,20 @@ def test_never_takes_the_focus(stage):
         time.sleep(1)
     assert True not in [value for _, value in watcher.log]
 
+    # Nor does it take the focus from Chatterino's own windows
+    main = stage.app.main
+    desktop.click(*desktop.center(desktop.rect(main)))
+    assert desktop.user32.GetForegroundWindow() == main
+    with desktop.Watcher(desktop.user32.GetForegroundWindow) as watcher:
+        page.choose("Show Twitch's chat in this tab")
+        stage.wait_hidden()
+        page.choose("Show Chatterino in this tab")
+        stage.wait_shown("alpha")
+        page.navigate("/bravo")
+        stage.wait_shown("bravo")
+        time.sleep(1)
+    assert [value for _, value in watcher.log] == [main]
+
 
 def test_two_tabs_closed_quickly(stage):
     stage.start_app()
