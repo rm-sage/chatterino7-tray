@@ -18,7 +18,8 @@ from ctypes import wintypes
 from pathlib import Path
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
-user32.SetProcessDPIAware()
+# Otherwise, Windows scales the positions
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 WM_CLOSE = 0x0010
 WM_CONTEXTMENU = 0x007B
@@ -82,14 +83,16 @@ def stays(what, condition, duration=2):
 
 
 class App:
-    def __init__(self, directory, close_behavior=None):
+    def __init__(self, directory, close_behavior=None, settings={}):
         self.directory = directory
-        settings = directory / "Settings"
-        shutil.rmtree(settings, ignore_errors=True)
-        settings.mkdir()
+        folder = directory / "Settings"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
         if close_behavior:
-            (settings / "settings.json").write_text(json.dumps(
-                {"behaviour": {"closeButtonBehavior": close_behavior}}))
+            settings = {**settings,
+                        "behaviour": {"closeButtonBehavior": close_behavior}}
+        if settings:
+            (folder / "settings.json").write_text(json.dumps(settings))
         # The widths tell the windows apart
         layout = [
             {"type": "main", "x": 50, "y": 50, "width": 620, "height": 400,
@@ -97,8 +100,11 @@ class App:
             {"type": "popup", "x": 100, "y": 100, "width": 420, "height": 300,
              "tabs": []},
         ]
-        (settings / "window-layout.json").write_text(
+        (folder / "window-layout.json").write_text(
             json.dumps({"windows": layout}))
+        self.start()
+
+    def start(self):
         self.process = self.launch()
         self.main = wait_for("main window opens", lambda: self.find(620))
         self.popup = wait_for("popup opens", lambda: self.find(420))
@@ -109,9 +115,13 @@ class App:
                                 cwd=self.directory)
 
     def find(self, width):
-        # Allow for borders and DPI rounding
+        def fits(hwnd, actual):
+            scale = user32.GetDpiForWindow(wintypes.HWND(hwnd)) / 96
+            # Allow for borders and DPI rounding
+            return abs(actual - width * scale) < 40 * scale
+
         return next((hwnd for hwnd, visible, _, w in windows(self.process.pid)
-                     if visible and abs(w - width) < 40), None)
+                     if visible and fits(hwnd, w)), None)
 
     def tray(self):
         """Qt's message window. It only exists while there's a tray icon."""
@@ -131,6 +141,16 @@ class App:
         self.close(self.main)
         wait_for("main window hides", lambda: not self.visible(self.main))
         wait_for("tray icon appears", self.tray)
+
+    def quit_from_tray(self):
+        user32.PostMessageW(self.tray(), QT_TRAY_MESSAGE, (200 << 16) | 200,
+                            WM_CONTEXTMENU)
+        time.sleep(1)
+        for key in (VK_UP, VK_RETURN):
+            user32.keybd_event(key, 0, 0, 0)
+            user32.keybd_event(key, 0, 2, 0)
+            time.sleep(0.2)
+        self.assert_exits()
 
     def assert_restored(self):
         wait_for("main window shows", lambda: self.visible(self.main))
@@ -178,14 +198,7 @@ def test_tray(directory):
     stays("application keeps running", app.running)
 
     print(" quit from the tray menu")
-    user32.PostMessageW(app.tray(), QT_TRAY_MESSAGE, (200 << 16) | 200,
-                        WM_CONTEXTMENU)
-    time.sleep(1)
-    for key in (VK_UP, VK_RETURN):
-        user32.keybd_event(key, 0, 0, 0)
-        user32.keybd_event(key, 0, 2, 0)
-        time.sleep(0.2)
-    app.assert_exits()
+    app.quit_from_tray()
     layout = json.loads(
         (directory / "Settings" / "window-layout.json").read_text("utf-8"))
     assert any(w["type"] == "main" for w in layout["windows"]), layout

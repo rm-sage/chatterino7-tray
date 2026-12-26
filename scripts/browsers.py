@@ -61,13 +61,13 @@ def edge(prefs={}, zoom=None, arguments=()):
         os.path.join(os.environ["EDGEWEBDRIVER"], "msedgedriver.exe")))
 
 
-def marker_rect(color=MARKER):
-    """The area of a colour on the screen as (left, top, right, bottom) in
-    physical pixels, or None. Rows with less than 20 pixels of it in a row
-    don't count."""
+def marker_rect(color=MARKER, area=None):
+    """The place of a colour on the screen, or in a part of it, as (left, top,
+    right, bottom) in physical pixels, or None. Rows with less than 20 pixels of
+    it in a row don't count."""
     with mss.MSS() as screen:
-        image = screen.grab(screen.monitors[0])
-        origin = screen.monitors[0]["left"], screen.monitors[0]["top"]
+        image = screen.grab(area or screen.monitors[0])
+        origin = image.left, image.top
     run = bytes(color) * 20
     rows = []
     for y in range(image.height):
@@ -89,8 +89,9 @@ def marker_rect(color=MARKER):
             max(row[2] for row in rows) + origin[0], rows[-1][1] + 1 + origin[1])
 
 
-def check(start):
-    for zoom in (None, 1.25):
+def check(start, scale=1):
+    """`scale` is that of the screen, such as 1.5"""
+    for zoom in (None, 0.9, 1.25):
         driver = start(zoom=zoom)
         try:
             driver.set_window_rect(60, 40, 900, 650)
@@ -105,7 +106,7 @@ def check(start):
         print(f"zoom {zoom}: devicePixelRatio {ratio}, marker {rect}")
         assert rect, "marker not found"
         size = rect[2] - rect[0], rect[3] - rect[1]
-        assert abs(ratio - (zoom or 1)) < 0.02, ratio
+        assert abs(ratio - (zoom or 1) * scale) < 0.02 * scale, ratio
         assert abs(size[0] - 200 * ratio) <= 1, size
         assert abs(size[1] - 300 * ratio) <= 1, size
 
