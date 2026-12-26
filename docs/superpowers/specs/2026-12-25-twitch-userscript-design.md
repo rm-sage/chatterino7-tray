@@ -5,7 +5,7 @@ Status: waiting for approval
 ## Why
 
 The owner watches Twitch in Firefox on Windows (Edge occasionally) with their
-own Chatterino7 build. The official browser extension puts Chatterino over
+own Chatterino7 build, next to the FrankerFaceZ (FFZ) and 7TV extensions. The official browser extension puts Chatterino over
 Twitch's chat, but it shows the wrong streamer's chat after switching streams,
 adds a second taskbar icon, opens the emote menu in an unrelated place, and
 removes Twitch features such as channel points and pinned messages.
@@ -53,13 +53,15 @@ website can control Chatterino.
 
 - Twitch's message list and text box are hidden, not removed.
 - When a pin or poll appears, Chatterino's top edge moves down to make room.
-- When one of Twitch's own menus opens (rewards, chat settings, emotes, a
-  prediction), Chatterino steps aside and Twitch's full chat, including its text
+- When something opens over the chat (Twitch's rewards, settings or prediction
+  panel, FFZ's or 7TV's emote menu, a user card, FFZ's settings window),
+  Chatterino steps aside and Twitch's full chat, including its text
   box, shows until the menu closes. Rewards that need text can be typed there.
   Text already typed into Chatterino is kept.
 - Chatterino's emote menu opens to the left of the chat, over the video, with
   the same height. It moves with the chat and hides with it. If there's no room
-  on the left, it opens on the right, else over the chat's left edge.
+  on the left, it opens on the right, else over the chat's left edge. FFZ can
+  put the chat on the left or below the video, so the side isn't fixed.
 - Video fullscreen, a collapsed chat, and pages without live chat show no
   Chatterino.
 - If the page's parts can't be found, Chatterino covers the whole chat column.
@@ -138,6 +140,32 @@ them in one place that has its own tests.
 The reply is `{"protocol": 1, "attached": true}`. Twitch's own list is only
 hidden while a reply from the last 3 seconds said `attached`. If the protocols
 differ, Twitch's chat stays and the script says which side needs an update.
+
+### Working next to FFZ and 7TV
+
+The owner uses both, so both together are the main case, not an extra. From their
+source (FFZ `292b9ec`, 7TV `4b82e4d`):
+
+- **Position is always measured, never assumed.** FFZ can change the chat's width,
+  move it to the left (`layout.swap-sidebars`), or put it under or over the video
+  in portrait mode, where the text box and the buttons share one row.
+- **7TV draws its own message list** (`.seventv-chat-list`) inside Twitch's, and
+  its own controls inside Twitch's text box and button row. So the script hides
+  Twitch's outer elements, and never moves, replaces or removes any element. Both
+  extensions depend on them, and on Twitch's internals, which the script leaves
+  alone.
+- **"Something is over the chat" is one general check**, not a list of menus: the
+  script looks at what is on top at several points of the chat area. Anything that
+  isn't the chat itself makes Chatterino step aside. Pins and polls only move its
+  top edge, and tooltips are ignored.
+- **Their settings are respected.** Something the owner has hidden with either
+  extension, such as pins, polls, or the points button, stays hidden. FFZ's option
+  to claim bonus points automatically keeps its button to work with.
+- Their changes to messages (highlights, badges, filters) don't show in
+  Chatterino, which draws its own messages. They show while it steps aside.
+
+BTTV isn't tested. If its changes hide the parts the script needs, the whole
+column is covered.
 
 ### The app: new files `src/singletons/UserscriptServer.*` and `src/widgets/StreamOverlay.*`
 
@@ -240,11 +268,13 @@ Before the part they cover is published:
   text staying with its channel, emote menu, tray and quit.
 - **Userscript, in Firefox and Chromium** against a local copy of the page
   structure: pin appears, menu opens, elements replaced, parts missing, inside a
-  frame, going back, Chatterino gone, and Chatterino accepting a connection but
+  frame, going back, chat on the left and below the video, a panel from another
+  extension over the chat, Chatterino gone, and Chatterino accepting a connection but
   never answering.
 
 By hand, because they need the owner's PC or Twitch login: real 150% and mixed
-scaling, claiming points, redeeming a reward, voting, and 7TV's extension.
+scaling, claiming points, redeeming a reward, voting, and everything in "What the
+owner sees" with FFZ and 7TV both on.
 
 ## Order of work
 
@@ -260,13 +290,10 @@ scaling, claiming points, redeeming a reward, voting, and 7TV's extension.
    menu, covering the whole column. Release.
 3. **Capture**: the script gets a menu entry that saves the structure of the chat
    column to a file, without names, messages, or account data. The owner uses it
-   while logged in, with a pin, a poll or prediction, the rewards menu, and a
+   while logged in, with FFZ and 7TV on, with a pin, a poll or prediction, the rewards menu, and a
    reward with text, as they come up. States that can't be captured are marked
    untested and use the "step aside" behavior.
 4. **Stage 2**: Twitch's top and bottom bars. Mostly in the userscript.
-
-7TV's extension is supported in stage 2. With FFZ or BTTV, covering the whole
-column is acceptable.
 
 ## Known risks
 
@@ -274,8 +301,10 @@ column is acceptable.
   fixed script needs no new Chatterino build.
 - Browsers are tightening access to local servers. Extension requests appear to
   be exempt today; step 1 checks that.
-- Twitch keeps running its own chat in the background, which probably costs more
-  CPU and memory than the extension did.
+- Twitch, FFZ and 7TV all keep processing the hidden chat, which probably costs
+  more CPU and memory than the official extension did. Stage 2 measures it, and
+  the script gets a switch back to covering the whole column.
+- FFZ or 7TV can change at any time too, with the same fallback.
 - The patch is larger, so new Chatterino7 releases will need manual fixes more
   often.
 
