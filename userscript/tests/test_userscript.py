@@ -595,10 +595,9 @@ def test_events_are_noticed_without_the_timer(twitch):
         message = twitch.app.wait(lambda m: m["chat"] == rect, start, 2)
         assert message["at"] - start < within
 
-    # The size, a scrolled page and an animation
+    # The size (changed from outside), a scrolled page and an animation
     chat = "document.querySelector('div.chat-shell').style"
-    assert_reported(twitch.change(chat + ".height = '80%'"))
-    twitch.run("layout.style.height = '120%'")
+    assert_reported(twitch.change("layout.style.height = '120%'"))
     time.sleep(0.5)
     assert_reported(twitch.change("document.body.scrollTop = 40"))
     twitch.run(chat + ".transition = 'transform 0.3s'")
@@ -612,6 +611,7 @@ def test_events_are_noticed_without_the_timer(twitch):
     message = twitch.app.wait(
         lambda m: m["window"]["title"] == "Another title", start)
     assert message["at"] - start < 0.15
+    time.sleep(0.5)
     start = twitch.change("""
         const card = document.createElement('div');
         card.className = 'viewer-card';
@@ -759,6 +759,14 @@ def test_going_back(twitch):
     start = time.time()
     twitch.driver.back()
     assert twitch.shown(start)["channel"] == "forsen"
+
+    # Leaving is enough, even if the tab doesn't get hidden first
+    time.sleep(0.5)
+    leave = "dispatchEvent(new PageTransitionEvent(arguments[0]))"
+    start = twitch.change(leave, "pagehide")
+    message = twitch.app.wait(lambda m: not m["visible"], start)
+    assert message["at"] - start < 0.15
+    twitch.shown(twitch.change(leave, "pageshow"))
 
 
 def test_one_request_at_a_time_and_the_newest_wins(twitch):
