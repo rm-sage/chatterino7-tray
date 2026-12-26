@@ -5,18 +5,18 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/CMakeLists.txt                  |   6 +
- src/singletons/UserscriptServer.cpp | 363 +++++++++++
- src/singletons/UserscriptServer.hpp |  63 ++
- src/util/BrowserWindows.cpp         | 219 +++++++
- src/util/BrowserWindows.hpp         |  74 +++
- src/util/StreamState.cpp            | 220 +++++++
- src/util/StreamState.hpp            |  62 ++
- tests/CMakeLists.txt                |   3 +
- tests/src/BrowserWindows.cpp        | 451 ++++++++++++++
- tests/src/StreamState.cpp           | 356 +++++++++++
- tests/src/UserscriptServer.cpp      | 924 ++++++++++++++++++++++++++++
- 11 files changed, 2741 insertions(+)
+ src/CMakeLists.txt                  |    6 +
+ src/singletons/UserscriptServer.cpp |  367 +++++++++
+ src/singletons/UserscriptServer.hpp |   64 ++
+ src/util/BrowserWindows.cpp         |  219 ++++++
+ src/util/BrowserWindows.hpp         |   74 ++
+ src/util/StreamState.cpp            |  220 ++++++
+ src/util/StreamState.hpp            |   62 ++
+ tests/CMakeLists.txt                |    3 +
+ tests/src/BrowserWindows.cpp        |  451 +++++++++++
+ tests/src/StreamState.cpp           |  356 +++++++++
+ tests/src/UserscriptServer.cpp      | 1084 +++++++++++++++++++++++++++
+ 11 files changed, 2906 insertions(+)
  create mode 100644 src/singletons/UserscriptServer.cpp
  create mode 100644 src/singletons/UserscriptServer.hpp
  create mode 100644 src/util/BrowserWindows.cpp
@@ -60,10 +60,10 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..432f2ed401b64032f3b0d67564fbe88b
          util/ThreadGuard.hpp
 diff --git a/src/singletons/UserscriptServer.cpp b/src/singletons/UserscriptServer.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c1779cc9f872
+index 0000000000000000000000000000000000000000..94a716f3d2064f375a24c1bf4fcf8a32a0e1cb5c
 --- /dev/null
 +++ b/src/singletons/UserscriptServer.cpp
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,367 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -88,7 +88,6 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +#include <QTcpSocket>
 +#include <QTimer>
 +
-+#include <algorithm>
 +#include <array>
 +#include <iterator>
 +#include <optional>
@@ -106,7 +105,7 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +
 +constexpr quint32 MAX_HEADER_BYTES = 8192;
 +constexpr quint32 MAX_BODY_BYTES = 8192;
-+constexpr qsizetype MAX_CONNECTIONS = 16;
++constexpr int MAX_CONNECTIONS = 16;
 +
 +/// The header's value, or nothing if it's missing or repeated
 +template <typename Name>
@@ -160,13 +159,19 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +
 +        QObject::connect(socket, &QTcpSocket::readyRead, this,
 +                         &Connection::read);
-+        QObject::connect(socket, &QTcpSocket::disconnected, socket,
-+                         &QObject::deleteLater);
++        server->openConnections_++;
++        QObject::connect(socket, &QTcpSocket::disconnected, this, [this] {
++            this->server_->openConnections_--;
++            this->socket_->deleteLater();
++        });
 +        // Never restarted, so that slowly sending a request or not reading the
 +        // reply doesn't help
 +        QTimer::singleShot(server->requestTimeout_, this, [this] {
 +            this->socket_->abort();
 +        });
++
++        // What arrived before the socket was taken from the queue
++        this->read();
 +    }
 +
 +private:
@@ -331,7 +336,8 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +        message += body;
 +
 +        this->socket_->write(message);
-+        // Sends the message first
++        // Sends the message first. If a refused body is still arriving, the
++        // system resets the connection, and the client can miss the message.
 +        this->socket_->disconnectFromHost();
 +    }
 +
@@ -351,8 +357,12 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +    , requestTimeout_(requestTimeout)
 +    , server_(new QTcpServer(this))
 +{
++    // Qt emits this in a loop that runs until there are no more connections or
++    // enough are waiting to be taken. Taking them in that loop would let a
++    // website keep it going.
 +    QObject::connect(this->server_, &QTcpServer::newConnection, this,
-+                     &UserscriptServer::acceptConnections);
++                     &UserscriptServer::acceptConnections,
++                     Qt::QueuedConnection);
 +    // Qt stops accepting after an error, even if it was only a client that
 +    // gave up too early
 +    QObject::connect(this->server_, &QTcpServer::acceptError, this, [this] {
@@ -400,16 +410,10 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +{
 +    while (auto *socket = this->server_->nextPendingConnection())
 +    {
-+        // Including this one, but not those that will be deleted soon
-+        const auto sockets = this->server_->findChildren<QTcpSocket *>();
-+        const auto open = std::ranges::count_if(sockets, [](auto *other) {
-+            return other->state() != QAbstractSocket::UnconnectedState;
-+        });
-+        if (open > MAX_CONNECTIONS ||
++        if (this->openConnections_ >= MAX_CONNECTIONS ||
 +            socket->state() != QAbstractSocket::ConnectedState)
 +        {
-+            socket->abort();
-+            socket->deleteLater();
++            delete socket;
 +            continue;
 +        }
 +        new Connection(this, socket);
@@ -429,10 +433,10 @@ index 0000000000000000000000000000000000000000..826828155255f087658d9f160730c177
 +}  // namespace chatterino
 diff --git a/src/singletons/UserscriptServer.hpp b/src/singletons/UserscriptServer.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a52fea70a1c1e03a2d9eb1fe42eb3ed5a0e380a
+index 0000000000000000000000000000000000000000..ac281953f25bd0d6e6834c31bfe6c09810f3563c
 --- /dev/null
 +++ b/src/singletons/UserscriptServer.hpp
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,64 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -490,6 +494,7 @@ index 0000000000000000000000000000000000000000..7a52fea70a1c1e03a2d9eb1fe42eb3ed
 +    Handler handler_;
 +    std::chrono::milliseconds requestTimeout_;
 +    QTcpServer *server_;
++    int openConnections_ = 0;
 +};
 +
 +/// 32 random bytes as base64url without padding (43 characters)
@@ -1930,10 +1935,10 @@ index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fc
 +}
 diff --git a/tests/src/UserscriptServer.cpp b/tests/src/UserscriptServer.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a5acf425641c84be86a11f902b4e7adda97909ae
+index 0000000000000000000000000000000000000000..072f214524d1d6a08364d32d010d2b69e11094bd
 --- /dev/null
 +++ b/tests/src/UserscriptServer.cpp
-@@ -0,0 +1,924 @@
+@@ -0,0 +1,1084 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -1953,6 +1958,7 @@ index 0000000000000000000000000000000000000000..a5acf425641c84be86a11f902b4e7add
 +#include <QTcpSocket>
 +#include <QThread>
 +
++#include <algorithm>
 +#include <chrono>
 +#include <functional>
 +#include <memory>
@@ -2038,6 +2044,17 @@ index 0000000000000000000000000000000000000000..a5acf425641c84be86a11f902b4e7add
 +    // Send every write as its own packet
 +    client->setSocketOption(QAbstractSocket::LowDelayOption, 1);
 +    return client;
++}
++
++/// The sockets of the connections that the server has open. Not those that wait
++/// to be accepted or deleted.
++QList<QTcpSocket *> openSockets(const UserscriptServer &server)
++{
++    auto sockets = server.findChildren<QTcpSocket *>();
++    sockets.removeIf([](const QTcpSocket *socket) {
++        return isClosed(*socket) || socket->readBufferSize() == 0;
++    });
++    return sockets;
 +}
 +
 +/// Everything the server sends until it closes the connection
@@ -2590,6 +2607,131 @@ index 0000000000000000000000000000000000000000..a5acf425641c84be86a11f902b4e7add
 +    EXPECT_EQ(test.statusFor(test.parts()), 200);
 +}
 +
++TEST(UserscriptServer, SurvivesManyConnectionsAtOnce)
++{
++    TestServer test(30s);
++    auto *listener = test.server.findChild<QTcpServer *>();
++    // How many Qt accepts before the event loop can do something else
++    int accepted = 0;
++    int firstBatch = 0;
++    const QObject context;
++    QObject::connect(listener, &QTcpServer::newConnection, &context, [&] {
++        accepted++;
++        EXPECT_TRUE(listener->hasPendingConnections());
++    });
++    QObject::connect(
++        listener, &QTcpServer::newConnection, &context,
++        [&] {
++            if (firstBatch == 0)
++            {
++                firstBatch = accepted;
++            }
++        },
++        Qt::QueuedConnection);
++
++    std::vector<std::unique_ptr<QTcpSocket>> clients;
++    for (int i = 0; i < 100; i++)
++    {
++        clients.push_back(std::make_unique<QTcpSocket>());
++        clients.back()->connectToHost(QHostAddress::LocalHost,
++                                      test.server.port());
++    }
++    QThread::msleep(50);
++
++    qsizetype mostOpen = 0;
++    EXPECT_TRUE(pumpUntil(
++        [&] {
++            mostOpen = std::max(mostOpen, openSockets(test.server).size());
++            return std::ranges::count_if(clients, [](const auto &client) {
++                       return isClosed(*client);
++                   }) == 84;
++        },
++        10s));
++    EXPECT_EQ(mostOpen, 16);
++    // Qt's limit. It has to go on after reaching it.
++    EXPECT_EQ(firstBatch, 30);
++    EXPECT_GT(accepted, 30);
++    // No refused one is left
++    EXPECT_EQ(test.socketCount(), 16);
++
++    clients.clear();
++    EXPECT_TRUE(pumpUntil([&] {
++        return test.socketCount() == 0;
++    }));
++    EXPECT_EQ(test.statusFor(test.parts()), 200);
++}
++
++TEST(UserscriptServer, ReadsWhatArrivedBeforeAccepting)
++{
++    TestServer test;
++    auto *listener = test.server.findChild<QTcpServer *>();
++    const QObject context;
++    QObject::connect(listener, &QTcpServer::newConnection, &context, [&] {
++        // The server hasn't taken the socket yet
++        auto *socket = listener->findChild<QTcpSocket *>();
++        ASSERT_NE(socket, nullptr);
++        EXPECT_EQ(socket->readBufferSize(), 0);
++        EXPECT_TRUE(socket->waitForReadyRead(1000));
++    });
++
++    // Without the event loop, so that all of it is there when it runs
++    QTcpSocket client;
++    client.connectToHost(QHostAddress::LocalHost, test.server.port());
++    ASSERT_TRUE(client.waitForConnected(1000));
++    client.write(test.parts().toRaw());
++    ASSERT_TRUE(client.waitForBytesWritten(1000));
++
++    EXPECT_EQ(statusOf(readReply(client)), 200);
++    EXPECT_EQ(test.states.size(), 1);
++}
++
++TEST(UserscriptServer, CanChangeWhileConnectionsWait)
++{
++    // They are accepted by Qt, but not by the server yet
++    const auto connectAndThen = [](TestServer &test,
++                                   const std::function<void()> &change) {
++        auto *listener = test.server.findChild<QTcpServer *>();
++        bool isDone = false;
++        QObject context;
++        QObject::connect(
++            listener, &QTcpServer::pendingConnectionAvailable, &context,
++            [&] {
++                QMetaObject::invokeMethod(
++                    &context,
++                    [&] {
++                        EXPECT_TRUE(listener->hasPendingConnections());
++                        change();
++                        isDone = true;
++                    },
++                    Qt::QueuedConnection);
++            },
++            Qt::SingleShotConnection);
++
++        QTcpSocket client;
++        client.connectToHost(QHostAddress::LocalHost, test.server.port());
++        EXPECT_TRUE(client.waitForConnected(1000));
++        EXPECT_TRUE(pumpUntil([&] {
++            return isDone && isClosed(client);
++        }));
++    };
++
++    auto test = std::make_unique<TestServer>();
++    connectAndThen(*test, [&] {
++        test->server.close();
++    });
++    EXPECT_EQ(test->socketCount(), 0);
++
++    ASSERT_TRUE(test->server.listen(0));
++    connectAndThen(*test, [&] {
++        EXPECT_TRUE(test->server.listen(0));
++    });
++    EXPECT_EQ(test->statusFor(test->parts()), 200);
++
++    connectAndThen(*test, [&] {
++        test.reset();
++    });
++}
++
 +TEST(UserscriptServer, KeepsNoClosedSockets)
 +{
 +    TestServer test;
@@ -2749,27 +2891,50 @@ index 0000000000000000000000000000000000000000..a5acf425641c84be86a11f902b4e7add
 +{
 +    std::unique_ptr<UserscriptServer> server;
 +    int calls = 0;
-+    // Its own copy, which would be gone if the server's handler was used
-+    const auto text = std::make_shared<QByteArray>("still there");
++    // Only the handler owns it, so it shows whether the handler still exists
++    auto owned = std::make_shared<int>(0);
++    const std::weak_ptr<int> watched = owned;
 +    server = std::make_unique<UserscriptServer>(
-+        KEY, [&server, &calls, text](const StreamState &state) {
-+            server.reset();
++        KEY, [&server, &calls, watched,
++              owned = std::move(owned)](const StreamState &state) {
++            // If it doesn't, its captures are gone too
++            const auto watchedCopy = watched;
 +            calls++;
-+            EXPECT_EQ(*text, "still there"_ba);
++            server.reset();
++            EXPECT_FALSE(watchedCopy.expired());
 +            EXPECT_EQ(state.channel, u"forsen"_s);
 +            return true;
 +        });
 +    ASSERT_TRUE(server->listen(0));
-+    const Parts parts{
-+        .host =
-+            "Host: 127.0.0.1:" + QByteArray::number(server->port()) + "\r\n",
-+    };
-+    const auto other = connectTo(server->port());
++    const auto raw =
++        Parts{
++            .host = "Host: 127.0.0.1:" + QByteArray::number(server->port()) +
++                    "\r\n",
++        }
++            .toRaw();
 +
-+    EXPECT_EQ(exchange(server->port(), parts.toRaw()), ""_ba);
++    // Both requests are read before the event loop can answer one
++    const auto client = connectTo(server->port());
++    const auto other = connectTo(server->port());
++    ASSERT_TRUE(pumpUntil([&] {
++        return openSockets(*server).size() == 2;
++    }));
++    for (auto *sender : {client.get(), other.get()})
++    {
++        sender->write(raw);
++        EXPECT_TRUE(sender->flush());
++    }
++    for (auto *socket : openSockets(*server))
++    {
++        EXPECT_TRUE(socket->waitForReadyRead(1000));
++    }
++    EXPECT_EQ(calls, 0);
++
++    EXPECT_EQ(readReply(*client), ""_ba);
++    EXPECT_EQ(readReply(*other), ""_ba);
 +    EXPECT_EQ(calls, 1);
 +    EXPECT_EQ(server, nullptr);
-+    EXPECT_EQ(readReply(*other), ""_ba);
++    EXPECT_TRUE(watched.expired());
 +}
 +
 +TEST(UserscriptServer, HandlerCanRunAnEventLoop)
