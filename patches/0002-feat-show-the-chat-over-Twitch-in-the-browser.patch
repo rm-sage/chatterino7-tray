@@ -3438,7 +3438,7 @@ index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fc
 +}
 diff --git a/tests/src/StreamTracker.cpp b/tests/src/StreamTracker.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..79507e3a9ab6012b0a2d7287a8cebb0f5daf0004
+index 0000000000000000000000000000000000000000..94d7742aeb4fe19a06ddacb6fb32e7261ea16f18
 --- /dev/null
 +++ b/tests/src/StreamTracker.cpp
 @@ -0,0 +1,1565 @@
@@ -3474,8 +3474,8 @@ index 0000000000000000000000000000000000000000..79507e3a9ab6012b0a2d7287a8cebb0f
 +
 +constexpr QPoint LEFT(100, 50);
 +constexpr QPoint RIGHT(1400, 50);
-+// Not a browser window
-+constexpr WindowId CHATTERINO = 99;
++// Chatterino, for example
++constexpr WindowId OTHER_WINDOW = 99;
 +
 +QString titleOf(const QString &channel)
 +{
@@ -3720,7 +3720,7 @@ index 0000000000000000000000000000000000000000..79507e3a9ab6012b0a2d7287a8cebb0f
 +    }
 +
 +    std::vector<BrowserWindow> windows;
-+    WindowId foreground = CHATTERINO;
++    WindowId foreground = OTHER_WINDOW;
 +    Clock::time_point now = START;
 +    std::map<WindowId, ViewLog> views;
 +    std::function<void()> duringMakeView;
@@ -4351,7 +4351,7 @@ index 0000000000000000000000000000000000000000..79507e3a9ab6012b0a2d7287a8cebb0f
 +    EXPECT_TRUE(desktop.send(page("A", "a")));
 +    EXPECT_EQ(desktop.shown(2), "a");
 +
-+    desktop.foreground = CHATTERINO;
++    desktop.foreground = OTHER_WINDOW;
 +    desktop.goTo(2s);
 +    EXPECT_TRUE(desktop.send(notFocused(page("A", "a"))));
 +    // Nor does it follow the foreground
@@ -4367,7 +4367,7 @@ index 0000000000000000000000000000000000000000..79507e3a9ab6012b0a2d7287a8cebb0f
 +    Desktop desktop({firefox(1, LEFT, "a"), firefox(2, LEFT, "a")});
 +    desktop.foreground = 2;
 +    EXPECT_FALSE(desktop.send(notFocused(page("A", "a"))));
-+    desktop.foreground = CHATTERINO;
++    desktop.foreground = OTHER_WINDOW;
 +    EXPECT_FALSE(desktop.send(page("A", "a")));
 +
 +    // The page is focused, but in another browser, or on the way
