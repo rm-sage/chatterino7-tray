@@ -210,7 +210,10 @@ STAND_INS = r"""
     request.send(JSON.stringify(content));
     return JSON.parse(request.responseText);
   }
-  const {script, injectInto, values} = ask('GET', 'setup');
+  const {script, injectInto, hasTimer, values} = ask('GET', 'setup');
+  if (!hasTimer) {
+    window.setInterval = () => 0;
+  }
   const testing = window.testing = {
     menu: {}, dialogs: [], errors: [], sentInPage: [], aborted: 0,
     before: document.documentElement.outerHTML,
@@ -275,6 +278,8 @@ class Twitch:
         self.driver = driver
         self.app = Chatterino()
         self.inject_into = "content"
+        # False: setInterval does nothing
+        self.has_timer = True
         # What GM_setValue stored
         self.values = {"connection": self.app.connection}
         # What is typed into the next prompts. None cancels.
@@ -292,6 +297,7 @@ class Twitch:
                         "script": SCRIPT.read_text("utf-8")
                         if SCRIPT.exists() else "",
                         "injectInto": twitch.inject_into,
+                        "hasTimer": twitch.has_timer,
                         "values": twitch.values,
                     }).encode())
                 if self.path == "/__test/answer":
@@ -554,6 +560,42 @@ def test_channel_change_without_reload(twitch):
     message = twitch.app.wait(
         lambda m: m["chat"] == twitch.rect("div.chat-shell"), start)
     assert message["at"] - start < 0.5
+
+
+def test_events_are_noticed_without_the_timer(twitch):
+    twitch.has_timer = False
+    twitch.open("/forsen")
+    twitch.shown()
+    time.sleep(0.7)
+
+    def assert_reported(start, within=0.15):
+        rect = twitch.rect("div.chat-shell")
+        message = twitch.app.wait(lambda m: m["chat"] == rect, start, 2)
+        assert message["at"] - start < within
+
+    # The size, a scrolled page and an animation
+    chat = "document.querySelector('div.chat-shell').style"
+    assert_reported(twitch.change(chat + ".height = '80%'"))
+    twitch.run("layout.style.height = '120%'")
+    time.sleep(0.5)
+    assert_reported(twitch.change("document.documentElement.scrollTop = 40"))
+    twitch.run(chat + ".transition = 'transform 0.3s'")
+    time.sleep(0.5)
+    start = twitch.change(chat + ".transform = 'translateX(-50px)'")
+    time.sleep(0.6)
+    assert_reported(start, 0.6)
+
+    # The title, and something new in the column
+    start = twitch.change("document.title = 'Another title'")
+    message = twitch.app.wait(
+        lambda m: m["window"]["title"] == "Another title", start)
+    assert message["at"] - start < 0.15
+    start = twitch.change("""
+        const card = document.createElement('div');
+        card.className = 'viewer-card';
+        card.style.cssText = 'position: absolute; inset: 100px 0';
+        document.querySelector('.channel-root__right-column').append(card)""")
+    assert twitch.not_shown(start)["at"] - start < 0.15
 
 
 def test_player_side(twitch):

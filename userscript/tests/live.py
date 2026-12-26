@@ -8,6 +8,7 @@ looks like. Fails if a channel, its chat or the player's side isn't found.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -112,7 +113,7 @@ def install_violentmonkey(name, directory):
           await api.updateExtensionConfiguration({extensionId: id, userScriptsAccess: true});
           return id;
         })().then(done, (error) => done(`failed: ${error}`));"""))
-    time.sleep(2)
+    time.sleep(3)
     return driver
 
 
@@ -140,7 +141,7 @@ def install_script(driver):
     wait_for("Violentmonkey's page for installing", confirm)
     time.sleep(3)
     print("page for installing:", " | ".join(
-        driver.find_element("css selector", "body").text.split("\n"))[:600])
+        driver.find_element("css selector", "body").text.split("\n"))[-700:])
     driver.set_page_load_timeout(60)
     driver.switch_to.new_window("tab")
 
@@ -168,8 +169,11 @@ def report(app, start, seconds):
 def explain_failure(driver, name):
     screenshot(f"{name}-failed")
     if name == "edge":
-        for entry in driver.get_log("browser")[-30:]:
-            print("  log:", entry["level"], entry["message"][:300])
+        for entry in driver.get_log("browser"):
+            # Twitch logs a lot itself
+            if not re.search(r"assets\.twitch|Tracking Prevention",
+                             entry["message"]):
+                print("  log:", entry["level"], entry["message"][:300])
 
 
 def look(driver):
@@ -190,13 +194,20 @@ def enter_key(driver, app):
     prompt.accept()
 
 
+def new_tab(app, start):
+    """The page that was loaded after that time. The old one still says goodbye"""
+    old = {m["tab"] for m in app.messages if m["at"] < start}
+    return app.wait(lambda m: m["tab"] not in old, start)["tab"]
+
+
 def title_after_load(driver, app, start):
     """How long the script saw a page that was just called "Twitch" """
     loaded = driver.execute_script("""
         const [entry] = performance.getEntriesByType('navigation');
         return (performance.timeOrigin + entry.domContentLoadedEventEnd) / 1000""")
-    named = app.wait(lambda m: m["window"]["title"] not in ("", "Twitch"),
-                     start, 20)
+    page = new_tab(app, start)
+    named = app.wait(lambda m: m["tab"] == page
+                     and m["window"]["title"] not in ("", "Twitch"))
     print(f"  title there {named['at'] - loaded:.2f} s after DOMContentLoaded, "
           f"which was {loaded - start:.2f} s after the start")
 
@@ -234,7 +245,7 @@ def main(name, violentmonkey):
         title_after_load(driver, app, start)
         look(driver)
         screenshot(f"{name}-second")
-        shown = app.wait(lambda m: m["show"], start)
+        shown = app.wait(lambda m: m["show"] and m["tab"] == new_tab(app, start))
         assert shown["channel"] == second.strip("/").lower()
         assert shown["chat"]["width"] >= 100 and shown["player"] == "left"
 
