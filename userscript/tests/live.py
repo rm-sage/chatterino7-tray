@@ -111,6 +111,8 @@ def install_violentmonkey(name, directory):
           const {id} = all.find((one) => /violentmonkey/i.test(one.name));
           await api.updateProfileConfiguration({inDeveloperMode: true});
           await api.updateExtensionConfiguration({extensionId: id, userScriptsAccess: true});
+          // Violentmonkey only looks for the permission when it starts
+          await api.reload(id, {failQuietly: true});
           return id;
         })().then(done, (error) => done(`failed: ${error}`));"""))
     time.sleep(3)
@@ -140,8 +142,6 @@ def install_script(driver):
 
     wait_for("Violentmonkey's page for installing", confirm)
     time.sleep(3)
-    print("page for installing:", " | ".join(
-        driver.find_element("css selector", "body").text.split("\n"))[-700:])
     driver.set_page_load_timeout(60)
     driver.switch_to.new_window("tab")
 
@@ -245,7 +245,8 @@ def main(name, violentmonkey):
         title_after_load(driver, app, start)
         look(driver)
         screenshot(f"{name}-second")
-        shown = app.wait(lambda m: m["show"] and m["tab"] == new_tab(app, start))
+        page = new_tab(app, start)
+        shown = app.wait(lambda m: m["show"] and m["tab"] == page)
         assert shown["channel"] == second.strip("/").lower()
         assert shown["chat"]["width"] >= 100 and shown["player"] == "left"
 
