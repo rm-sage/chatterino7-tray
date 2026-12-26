@@ -58,10 +58,12 @@ website can control Chatterino.
   Chatterino steps aside and Twitch's full chat, including its text
   box, shows until the menu closes. Rewards that need text can be typed there.
   Text already typed into Chatterino is kept.
-- Chatterino's emote menu opens to the left of the chat, over the video, with
-  the same height. It moves with the chat and hides with it. If there's no room
-  on the left, it opens on the right, else over the chat's left edge. FFZ can
-  put the chat on the left or below the video, so the side isn't fixed.
+- Chatterino's emote menu docks to the side of the chat the player is on, over the
+  video, with the same height as the chat. The owner has the chat on the left
+  (FFZ's option), so for them that's the right side; with Twitch's normal layout
+  it's the left. If the player is above or below the chat, the menu docks there.
+  It moves with the chat, hides with it, and changes sides if the layout does. It
+  never covers the chat: if there's little room, the menu gets narrower.
 - Video fullscreen, a collapsed chat, and pages without live chat show no
   Chatterino.
 - If the page's parts can't be found, Chatterino covers the whole chat column.
@@ -125,6 +127,7 @@ sent at once. That can still get lost, so the app doesn't depend on it (see
   "focused": true,
   "show": true,
   "chat": { "x": 0, "y": 0, "width": 0, "height": 0 },
+  "player": "right",
   "page": { "width": 0, "height": 0, "dpr": 1, "screenX": 0, "screenY": 0 },
   "window": { "x": 0, "y": 0, "width": 0, "height": 0, "title": "" },
   "browser": "firefox"
@@ -132,7 +135,8 @@ sent at once. That can still get lost, so the app doesn't depend on it (see
 ```
 
 These are the browser's own numbers, not converted: `chat` is the chat's position
-in the page, `page.screenX/Y` is Firefox's `mozInnerScreenX/Y` (missing in Edge),
+in the page, `player` is the side of the chat the player is on (`left`, `right`,
+`above`, `below`), measured from both elements, `page.screenX/Y` is Firefox's `mozInnerScreenX/Y` (missing in Edge),
 and `window` is `screenX`, `screenY`, `outerWidth`, `outerHeight` and
 `document.title`. Browsers scale and round these differently, so the app converts
 them in one place that has its own tests.
@@ -143,7 +147,8 @@ differ, Twitch's chat stays and the script says which side needs an update.
 
 ### Working next to FFZ and 7TV
 
-The owner uses both, so both together are the main case, not an extra. From their
+The owner uses both, with the chat on the left, so that is the main case and not
+an extra. From their
 source (FFZ `292b9ec`, 7TV `4b82e4d`):
 
 - **Position is always measured, never assumed.** FFZ can change the chat's width,
@@ -265,10 +270,11 @@ Before the part they cover is published:
 - **App, with a real Edge and Firefox window** showing a local test page: position,
   no taskbar icon, channel switches, late and repeated messages, two windows side
   by side, a page that goes silent, a page that changes without saying so, typed
-  text staying with its channel, emote menu, tray and quit.
+  text staying with its channel, emote menu on the player's side for each layout and
+  after changing it, tray and quit.
 - **Userscript, in Firefox and Chromium** against a local copy of the page
   structure: pin appears, menu opens, elements replaced, parts missing, inside a
-  frame, going back, chat on the left and below the video, a panel from another
+  frame, going back, chat on the left, on the right and below the video, a panel from another
   extension over the chat, Chatterino gone, and Chatterino accepting a connection but
   never answering.
 
@@ -283,7 +289,7 @@ owner sees" with FFZ and 7TV both on.
    - `GM_xmlhttpRequest` to 127.0.0.1 with Violentmonkey, in Firefox and Edge,
      without a prompt, and which headers arrive
    - finding the window by position: maximized, zoomed, side by side
-   - exact placement in Firefox, and in Edge, which doesn't tell a page where it
+   - exact placement with the chat on the left and right, in Firefox, and in Edge, which doesn't tell a page where it
      is on the screen
    - whether the test machine can switch to 150% scaling
 2. **Stage 1**: server, overlay, right channel, no taskbar icon, docked emote
