@@ -363,7 +363,13 @@ def test_tray_and_quit(stage):
         page.navigate("/bravo")
         page.send()
         stage.wait_shown("bravo")
-    stage.app.quit_from_tray()
+        # A real click on the tray icon lets Chatterino come to the front. If
+        # another program is there, a click on the menu only closes it.
+        left, top, _, _ = desktop.rect(stage.app.popup)
+        desktop.click(left + 200, top + 200)
+        assert stage.has_foreground()
+        assert stage.channels() == ["bravo"]
+        stage.app.quit_from_tray()
     stage.assert_no_crash()
 
 
