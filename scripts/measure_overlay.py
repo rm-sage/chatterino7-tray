@@ -2,6 +2,7 @@
 import math
 import time
 
+import browsers
 import desktop
 import test_overlay
 from overlay_stage import ON
@@ -58,74 +59,83 @@ def test_dialog(stage):
         stage.wait_shown("alpha")
 
 
+FAKE = """
+import ctypes, sys, time, tkinter
+user32 = ctypes.WinDLL('user32', use_last_error=True)
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+way, browser, other, area = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+user32.SetWindowPos.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 4 + [ctypes.c_uint]
+user32.GetForegroundWindow.restype = ctypes.c_void_p
+window = tkinter.Tk()
+window.title('Fake chat')
+window.geometry(area)
+window.attributes('-toolwindow', True)
+window.update()
+me = int(window.frame(), 16)
+def put(hwnd, after, more=0):
+    ctypes.set_last_error(0)
+    r = user32.SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x13 | more)
+    print('     ', way, 'result', r, 'error', ctypes.get_last_error(),
+          'in front', user32.GetForegroundWindow() == me, flush=True)
+def click(event):
+    pid = ctypes.c_uint()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(browser), ctypes.byref(pid))
+    if way == 'async': put(browser, me, 0x4000)
+    if way == 'sync': put(browser, me)
+    if way == 'allow':
+        print('      allowed', user32.AllowSetForegroundWindow(pid), flush=True)
+        put(browser, me, 0x4000)
+    if way == 'top':
+        put(browser, 0)
+        put(me, 0)
+    if way == 'topmost':
+        put(browser, -1)
+        put(browser, -2)
+        put(me, 0)
+    if way == 'push': put(other, browser, 0x4000)
+window.bind('<Button-1>', click)
+window.mainloop()
+"""
+
+
 def test_order(stage):
-    """What decides whether the browser comes along"""
-    import contextlib
-    import ctypes
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-
-    def describe(hwnd):
-        band = ctypes.c_uint()
-        user32.GetWindowBand(ctypes.c_void_p(hwnd), ctypes.byref(band))
-        props = []
-        callback = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p,
-                                      ctypes.c_void_p, ctypes.c_void_p)
-
-        def add(_, name, value):
-            props.append(ctypes.wstring_at(name) if name > 0xffff else name)
-            return 1
-
-        user32.EnumPropsW(ctypes.c_void_p(hwnd), callback(add))
-        return (f"style {desktop.style(hwnd):#x} {desktop.ex_style(hwnd):#x} "
-                f"band {band.value} enabled "
-                f"{user32.IsWindowEnabled(ctypes.c_void_p(hwnd))} hung "
-                f"{user32.IsHungAppWindow(ctypes.c_void_p(hwnd))} {props}")
-
-    page, overlay = stage.begin()
-    left, top, right, bottom = desktop.rect(overlay)
+    """What brings the browser along, from a window that's in front"""
+    import subprocess
+    import sys
+    stage.start_app()
+    stage.start_browser()
+    page = stage.open("alpha")
+    left, top, right, bottom = browsers.marker_rect()
     area = (left - 500, top + 50, left + 100, bottom - 100)
-    sent = []
-    repeat = page.repeat
+    for way in ("async", "sync", "allow", "top", "topmost", "push", "async"):
+        with test_overlay.other_window(area) as other:
+            process = subprocess.Popen([
+                sys.executable, "-c", FAKE, way, str(page.hwnd), str(other),
+                f"300x500+{left + 20}+{top + 20}"])
+            try:
+                chat = test_overlay.wait_for("fake", lambda: next(
+                    (hwnd for hwnd in desktop.visible_windows()
+                     if desktop.title(hwnd) == "Fake chat"), None))
+                time.sleep(0.5)
+                names = {chat: "chat", page.hwnd: "browser", other: "other"}
 
-    def noted():
-        sent.append(time.monotonic())
-        return repeat()
+                def order():
+                    return " ".join(
+                        names[hwnd] for hwnd in desktop.visible_windows()
+                        if hwnd in names)
 
-    page.repeat = noted
-    for i in range(3):
-        for name in ("quiet", "repeating"):
-            page.repeat()
-            with (page.repeating() if name == "repeating"
-                  else contextlib.nullcontext()):
-                with test_overlay.other_window(area) as other:
-                    names = {overlay: "chat", page.hwnd: "browser",
-                             other: "other"}
-
-                    def order():
-                        return " ".join(
-                            names[hwnd] for hwnd in desktop.visible_windows()
-                            if hwnd in names)
-
-                    if i == 0:
-                        for hwnd in names:
-                            print(f"    {names[hwnd]}: {describe(hwnd)}")
-                    with desktop.Watcher(order) as watcher:
-                        start = time.monotonic()
-                        stage.click_input(overlay)
-                        time.sleep(1.5)
-                        pushed = time.monotonic()
-                        if name == "quiet":
-                            # The other way around
-                            desktop.user32.SetWindowPos(
-                                other, page.hwnd, 0, 0, 0, 0, 0x13)
-                            time.sleep(0.5)
-                print(f"    {name}:",
-                      [(round(at - start, 2), v) for at, v in watcher.log],
-                      "messages:", [round(at - start, 2) for at in sent
-                                    if at > start - 5],
-                      "pushed:", round(pushed - start, 2))
-            time.sleep(0.5)
-    stage.shot("end")
+                desktop.click(left - 200, top + 200)
+                time.sleep(0.3)
+                with desktop.Watcher(order) as watcher:
+                    start = time.monotonic()
+                    desktop.click(left + 200, top + 300)
+                    time.sleep(1)
+                print(f"    {way}:", [(round(at - start, 2), value)
+                                      for at, value in watcher.log])
+            finally:
+                process.kill()
+                process.wait()
+        time.sleep(0.5)
 
 
 test_overlay.TESTS = [test_order]
