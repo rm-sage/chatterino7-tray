@@ -5,7 +5,8 @@
 #
 # Results are written as key=value lines to $GITHUB_OUTPUT (or stdout):
 #   upstream_tag, release_tag, version, needs_build, qt_version, conan_version
-# The re-generated patches end up in <work directory>/patches.
+# The re-generated patches end up in <work directory>/patches, with the tag
+# they're made for in the file "base".
 set -euo pipefail
 
 UPSTREAM=SevenTV/chatterino7
@@ -36,6 +37,19 @@ git -C "$src" -c advice.detachedHead=false checkout --quiet "$tag"
 git -C "$src" config user.name "${GIT_USER_NAME:-chatterino7-tray}"
 git -C "$src" config user.email "${GIT_USER_EMAIL:-actions@users.noreply.github.com}"
 
+# Where a patch builds on an earlier one in the same file, merging it needs that
+# file as the earlier patch left it on the old release. Applying the patches to
+# that release first creates it.
+base=$(cat "$root/patches/base")
+if [ "$base" != "$tag" ]; then
+    git -C "$src" -c advice.detachedHead=false checkout --quiet "$base"
+    if ! git -C "$src" am --3way "$root"/patches/*.patch; then
+        echo "::error::The patches don't apply to $base, which patches/base says they're made for"
+        exit 1
+    fi
+    git -C "$src" -c advice.detachedHead=false checkout --quiet "$tag"
+fi
+
 if ! git -C "$src" am --3way "$root"/patches/*.patch; then
     echo "::error::The patches conflict with $tag"
     git -C "$src" diff --name-only --diff-filter=U
@@ -52,6 +66,7 @@ fi
 mkdir -p "$work/patches"
 git -C "$src" format-patch --quiet --zero-commit -N --no-signature --full-index \
     -o "$(cd "$work/patches" && pwd)" "$tag..HEAD"
+echo "$tag" > "$work/patches/base"
 
 revision=$(sed -n 's/^#define CHATTERINO_TRAY_REVISION "\([0-9]*\)"$/\1/p' \
     "$src/src/common/TrayFork.hpp")

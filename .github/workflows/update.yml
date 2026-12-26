@@ -364,14 +364,24 @@ jobs:
       - name: Store the patches as applied to this release
         # Keeps the next merge small
         run: |
+          # Patches pushed during this run must not be replaced by older ones
+          unchanged() {
+              git diff --quiet "$GITHUB_SHA" "$1" -- patches || {
+                  echo "::error::patches/ on tray changed during this run; run the workflow again"
+                  exit 1
+              }
+          }
+          unchanged HEAD
           rm -f patches/*.patch
-          cp "$RUNNER_TEMP"/artifacts/patches/*.patch patches/
+          cp "$RUNNER_TEMP"/artifacts/patches/*.patch "$RUNNER_TEMP"/artifacts/patches/base patches/
           git add patches
           if ! git diff --cached --quiet; then
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git commit -m "Rebase patches onto $UPSTREAM_TAG"
-              git pull --rebase
+              git fetch origin tray
+              unchanged origin/tray
+              git rebase origin/tray
               git push
           fi
       - name: Create release
