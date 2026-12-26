@@ -6,7 +6,7 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  src/CMakeLists.txt                  |    8 +
- src/singletons/StreamTracker.cpp    |  612 +++++++++++
+ src/singletons/StreamTracker.cpp    |  622 +++++++++++
  src/singletons/StreamTracker.hpp    |  162 +++
  src/singletons/UserscriptServer.cpp |  367 +++++++
  src/singletons/UserscriptServer.hpp |   64 ++
@@ -28,7 +28,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp           |  356 ++++++
  tests/src/StreamTracker.cpp         | 1565 +++++++++++++++++++++++++++
  tests/src/UserscriptServer.cpp      | 1084 +++++++++++++++++++
- 23 files changed, 5702 insertions(+), 6 deletions(-)
+ 23 files changed, 5712 insertions(+), 6 deletions(-)
  create mode 100644 src/singletons/StreamTracker.cpp
  create mode 100644 src/singletons/StreamTracker.hpp
  create mode 100644 src/singletons/UserscriptServer.cpp
@@ -83,10 +83,10 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..9d40316093459c73ed151e17cea78921
          util/ThreadGuard.hpp
 diff --git a/src/singletons/StreamTracker.cpp b/src/singletons/StreamTracker.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b25210da39745
+index 0000000000000000000000000000000000000000..5a4a7e33dbef59c5525861556d4e075ed468cd04
 --- /dev/null
 +++ b/src/singletons/StreamTracker.cpp
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,622 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -104,7 +104,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +using namespace std::chrono_literals;
 +
 +/// The page sends something every 2 seconds
-+constexpr auto SILENCE = 60h;
++constexpr auto SILENCE = 6s;
 +/// How long the page has to confirm a new title of its window
 +constexpr auto CONFIRM_TITLE = 150ms;
 +constexpr auto WITHOUT_POSITION = 500ms;
@@ -131,7 +131,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +{
 +    const auto [it, isNew] = this->tabs_.try_emplace(state.tab);
 +    auto &tab = it->second;
-+    if (!isNew && now - tab.heard < KEEP_TAB && false)
++    if (!isNew && now - tab.heard < KEEP_TAB && state.seq <= tab.state.seq)
 +    {
 +        return this->isAttached(state.tab);
 +    }
@@ -149,12 +149,12 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +    }
 +    for (const auto &overlay : changed)
 +    {
-+
++        this->remove(overlay->id);
 +    }
 +
 +    // Where the page was until now
 +    const auto previous = this->find(tab.window);
-+    const auto wasCurrent = bool(previous);
++    const auto wasCurrent = previous && previous->tab == state.tab;
 +
 +    if (!isShowable(state))
 +    {
@@ -188,7 +188,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +            // for the new channel.
 +            if (previous->placement.channel != state.channel)
 +            {
-+
++                previous->mode = Mode::Blocked;
 +            }
 +            if (!previous->positionDeadline)
 +            {
@@ -225,7 +225,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +        place(*overlay, current->state, *window);
 +    }
 +    else if (auto *tab = this->tabWithTitle(id, title, now);
-+             false)
++             tab != nullptr && canShow)
 +    {
 +        tab->window = id;
 +        tab->candidate = 0;
@@ -234,6 +234,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +    }
 +    else if (overlay && overlay->mode != Mode::Hidden)
 +    {
++        overlay->mode = Mode::Blocked;
 +        if (!overlay->titleDeadline)
 +        {
 +            overlay->titleDeadline = now + CONFIRM_TITLE;
@@ -253,9 +254,13 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +    {
 +        return;
 +    }
-+    if (window.frame != overlay->placement.browserFrame)
++    if (window.minimized)
 +    {
-+
++        hide(*overlay);
++    }
++    else if (window.frame != overlay->placement.browserFrame)
++    {
++        follow(*overlay, window.frame);
 +    }
 +    else
 +    {
@@ -266,7 +271,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +
 +void StreamTracker::minimized(WindowId id)
 +{
-+    if (const auto overlay = this->find(id); false)
++    if (const auto overlay = this->find(id))
 +    {
 +        hide(*overlay);
 +        this->sync(overlay);
@@ -293,7 +298,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +            changed.push_back(overlay);
 +        }
 +    }
-+    if (false) std::erase_if(this->tabs_, [now](const auto &entry) {
++    std::erase_if(this->tabs_, [now](const auto &entry) {
 +        return now - entry.second.heard >= KEEP_TAB;
 +    });
 +
@@ -335,7 +340,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +            tabs.push_back(&tab);
 +        }
 +    }
-+    std::ranges::sort(tabs, std::ranges::less{}, &Tab::heard);
++    std::ranges::sort(tabs, std::ranges::greater{}, &Tab::heard);
 +
 +    QStringList channels;
 +    for (const auto *tab : tabs)
@@ -350,7 +355,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +
 +bool StreamTracker::isShowable(const StreamState &state)
 +{
-+    return state.visible && !state.channel.isEmpty();
++    return state.visible && state.show && !state.channel.isEmpty();
 +}
 +
 +void StreamTracker::hide(Overlay &overlay)
@@ -388,7 +393,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +        (window.frame == overlay.placedFrame &&
 +         state.window == overlay.placedWindow);
 +    const auto chat = chatOnScreen(state, window);
-+    if (chat)
++    if (chat && (isUpToDate || !isShown))
 +    {
 +        overlay.placement = {
 +            .channel = state.channel,
@@ -436,7 +441,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +    const auto candidate = std::exchange(tab.candidate, 0);
 +    if (found != nullptr && found != own)
 +    {
-+        const auto isSecond = true;
++        const auto isSecond = candidate == found->id;
 +        if (!isSecond && (own != nullptr || !hasTitle))
 +        {
 +            tab.candidate = found->id;
@@ -450,7 +455,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +        return true;
 +    }
 +
-+    if (false)
++    if (!state.focused)
 +    {
 +        return false;
 +    }
@@ -470,8 +475,9 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +                                 const BrowserWindow &window,
 +                                 Clock::time_point now) const
 +{
-+    if (false)
++    if (window.minimized)
 +    {
++        hide(overlay);
 +        return;
 +    }
 +
@@ -479,7 +485,10 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +    {
 +        if (overlay.tab == state.tab)
 +        {
-+
++            if (overlay.titleDeadline)
++            {
++                return;
++            }
 +        }
 +        else if (const auto *current = this->currentTab(overlay, now);
 +                 current != nullptr &&
@@ -492,7 +501,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +    // place() removes it if the message fits
 +    if (!overlay.positionDeadline)
 +    {
-+;
++        overlay.positionDeadline = now + WITHOUT_POSITION;
 +    }
 +    place(overlay, state, window);
 +}
@@ -625,7 +634,8 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +        {
 +            return;
 +        }
-+        if (overlay->mode == Mode::Hidden)
++        if (overlay->mode == Mode::Hidden ||
++            overlay->placement.channel != overlay->viewPlacement.channel)
 +        {
 +            tell(*overlay, Mode::Hidden);
 +        }
@@ -649,7 +659,7 @@ index 0000000000000000000000000000000000000000..f6be96c08718e015e124b1c8493b2521
 +            const auto mode = overlay->viewMode == Mode::Hidden
 +                                  ? Mode::Hidden
 +                                  : overlay->mode;
-+            if (overlay->view && ( overlay->viewMode != mode))
++            if (overlay->view && (repeat || overlay->viewMode != mode))
 +            {
 +                tell(*overlay, mode);
 +            }
