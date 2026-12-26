@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/util/BrowserWindows.hpp         |   79 +
  src/util/StreamState.cpp            |  220 +++
  src/util/StreamState.hpp            |   62 +
- src/widgets/StreamOverlay.cpp       |  917 ++++++++++
+ src/widgets/StreamOverlay.cpp       |  910 ++++++++++
  src/widgets/StreamOverlay.hpp       |  110 ++
  src/widgets/dialogs/EmotePopup.cpp  |   26 +-
  src/widgets/dialogs/EmotePopup.hpp  |   13 +-
@@ -31,7 +31,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/StreamState.cpp           |  356 ++++
  tests/src/StreamTracker.cpp         | 2496 +++++++++++++++++++++++++++
  tests/src/UserscriptServer.cpp      | 1084 ++++++++++++
- 26 files changed, 8761 insertions(+), 6 deletions(-)
+ 26 files changed, 8754 insertions(+), 6 deletions(-)
  create mode 100644 src/singletons/StreamTracker.cpp
  create mode 100644 src/singletons/StreamTracker.hpp
  create mode 100644 src/singletons/UserscriptServer.cpp
@@ -2117,10 +2117,10 @@ index 0000000000000000000000000000000000000000..f95f971113ed65fe4938bcf73b959ecc
 +}  // namespace chatterino
 diff --git a/src/widgets/StreamOverlay.cpp b/src/widgets/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d6321337c
+index 0000000000000000000000000000000000000000..3534ae3d89188a99342cb3fbeff57b4418827422
 --- /dev/null
 +++ b/src/widgets/StreamOverlay.cpp
-@@ -0,0 +1,917 @@
+@@ -0,0 +1,910 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -2168,7 +2168,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +using namespace chatterino;
 +using namespace std::chrono_literals;
 +
-+constexpr bool RULES = false;
 +constexpr size_t MAX_SPLITS = 5;
 +
 +// In logical pixels
@@ -2266,10 +2265,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +/// so that typing goes on
 +void setBlocked(Split &split, bool blocked)
 +{
-+    if (!RULES)
-+    {
-+        return;
-+    }
 +    split.getInput().sendBlocked = blocked;
 +
 +    for (auto *header : split.findChildren<SplitHeader *>())
@@ -2308,10 +2303,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +/// of slow mode
 +void closeMenus(Split &split)
 +{
-+    if (!RULES)
-+    {
-+        return;
-+    }
 +    const auto close = [](QMenu *menu) {
 +        if (menu->isVisible())
 +        {
@@ -2354,10 +2345,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +/// opened it, also if it's closed already
 +bool canDelete()
 +{
-+    if (!RULES)
-+    {
-+        return true;
-+    }
 +    return QApplication::activePopupWidget() == nullptr &&
 +           QApplication::activeModalWidget() == nullptr &&
 +           QThread::currentThread()->loopLevel() <= 1;
@@ -2383,6 +2370,12 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +        }
 +    }
 +    return false;
++}
++
++/// Whether the user is in the overlay or in one of its windows
++bool isInFront(HWND overlay)
++{
++    return GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == overlay;
 +}
 +
 +bool isTopmost(HWND hwnd)
@@ -2415,10 +2408,11 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +    , stack_(new QStackedWidget)
 +{
 +    // Without the hint of TopMost. Tool windows aren't in the taskbar.
-+    if (RULES)
-+        this->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
++    this->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
 +    this->setAttribute(Qt::WA_ShowWithoutActivating);
++    this->setAttribute(Qt::WA_QuitOnClose, false);
 +    // Otherwise, it couldn't be smaller than its contents want
++    this->setMinimumSize(1, 1);
 +
 +    auto *layout = new QVBoxLayout(this);
 +    layout->setContentsMargins(0, 0, 0, 0);
@@ -2452,7 +2446,7 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +    if (this->mode_ != Mode::Hidden && !this->isVisible())
 +    {
 +        this->QWidget::show();
-+        if (RULES && this->mode_ == Mode::Hidden)
++        if (this->mode_ == Mode::Hidden)
 +        {
 +            // Qt went on and showed the window of the hidden widget
 +            this->windowHandle()->hide();
@@ -2487,6 +2481,17 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +    if (auto *split = this->currentSplit())
 +    {
 +        setBlocked(*split, true);
++#ifdef USEWINSDK
++        // Otherwise, Windows could activate another window of Chatterino, and
++        // what is being typed would go to the chat there
++        auto *browser = reinterpret_cast<HWND>(this->browser_);
++        if (this->isVisible() && hasNativeWindows() &&
++            isInFront(reinterpret_cast<HWND>(this->winId())) &&
++            IsWindow(browser) && !IsIconic(browser))
++        {
++            SetForegroundWindow(browser);
++        }
++#endif
 +        this->putAway(this->entries_.front(), false);
 +    }
 +    this->QWidget::hide();
@@ -2518,10 +2523,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +    }
 +
 +    auto *overlay = reinterpret_cast<HWND>(this->winId());
-+    const auto isOurs = [&](HWND hwnd) {
-+        return GetAncestor(hwnd, GA_ROOTOWNER) == overlay;
-+    };
-+
 +    if (isTopmost(overlay) != isTopmost(browser))
 +    {
 +        SetWindowPos(overlay,
@@ -2531,7 +2532,7 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +
 +    if (!isDirectlyAbove(overlay, browser))
 +    {
-+        if (isOurs(GetForegroundWindow()))
++        if (isInFront(overlay))
 +        {
 +            // Bring the browser along, or this would float over a third window
 +            SetWindowPos(browser, overlay, 0, 0, 0, 0,
@@ -2539,8 +2540,10 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +        }
 +        else
 +        {
++            // Not after one of the overlay's own windows
 +            auto *above = GetWindow(browser, GW_HWNDPREV);
-+            while (above != nullptr && isOurs(above))
++            while (above != nullptr &&
++                   GetAncestor(above, GA_ROOTOWNER) == overlay)
 +            {
 +                above = GetWindow(above, GW_HWNDPREV);
 +            }
@@ -2651,6 +2654,7 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +void StreamOverlay::closeEvent(QCloseEvent *event)
 +{
 +    BaseWindow::closeEvent(event);
++    this->hide();
 +}
 +
 +void StreamOverlay::drawOutline(QPainter & /*painter*/)
@@ -2698,7 +2702,7 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +
 +    // The stack would pass the focus on, and what is being typed would go to
 +    // the other channel
-+    if (auto *focused = this->focusWidget(); RULES && focused)
++    if (auto *focused = this->focusWidget())
 +    {
 +        focused->clearFocus();
 +    }
@@ -2720,10 +2724,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +
 +void StreamOverlay::putAway(Entry &entry, bool isSwitching)
 +{
-+    if (!RULES)
-+    {
-+        return;
-+    }
 +    const auto isDropping = isSwitching && canDelete();
 +
 +    closeMenus(*entry.split);
@@ -2855,7 +2855,7 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +            std::ranges::any_of(entry.windows, [](const auto &window) {
 +                return !window.isNull();
 +            });
-+        if (!RULES || (!hasWindows && !hasUnsentText(*entry.split)))
++        if (!hasWindows && !hasUnsentText(*entry.split))
 +        {
 +            this->discard(entry.split);
 +            this->entries_.erase(this->entries_.begin() +
@@ -2873,10 +2873,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +
 +void StreamOverlay::replace(Split *split)
 +{
-+    if (!RULES)
-+    {
-+        return;
-+    }
 +    const auto it = std::ranges::find(this->entries_, split, &Entry::split);
 +    if (it == this->entries_.end())
 +    {
@@ -2955,15 +2951,11 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +    // Nothing useful fits into less
 +    const auto isTooSmall =
 +        std::min(rect.width(), rect.height()) < qRound(MIN_MENU_SIZE * ratio);
-+    return RULES && isTooSmall ? QRect() : rect;
++    return isTooSmall ? QRect() : rect;
 +}
 +
 +void StreamOverlay::windowShown(QWidget &window)
 +{
-+    if (!RULES)
-+    {
-+        return;
-+    }
 +    // Qt doesn't give windows of tool windows an owner unless they're tool
 +    // windows too. Without one, they would be in the taskbar and could get
 +    // behind the overlay.
@@ -2991,10 +2983,6 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +
 +bool StreamOverlay::staysOpen(const DraggablePopup &popup) const
 +{
-+    if (!RULES)
-+    {
-+        return false;
-+    }
 +    if (!popup.isVisible())
 +    {
 +        // Whether it was hidden here, not closed by the user
@@ -3003,6 +2991,11 @@ index 0000000000000000000000000000000000000000..47c32931cd71577857aa7ec07a38ed3d
 +                return window.data() == &popup;
 +            });
 +        });
++    }
++    if (this->mode_ == Mode::Hidden)
++    {
++        // It's about to be hidden
++        return true;
 +    }
 +
 +    // An emote menu that is opened from the popup deactivates it
