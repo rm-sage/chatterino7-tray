@@ -41,6 +41,7 @@ jobs:
 
   # Twitch can change at any time, so this only shows whether it did
   live:
+    name: live (${{ matrix.browser }})
     runs-on: windows-latest
     timeout-minutes: 15
     continue-on-error: true

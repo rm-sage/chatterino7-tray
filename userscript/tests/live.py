@@ -56,6 +56,11 @@ if (chat) {
     }
   }
   result['over the chat'] = [...over];
+  const start = performance.now();
+  for (let i = 0; i < 1500; i += 1) {
+    document.elementsFromPoint(left + 8 + i % 300, top + 8 + i % 500);
+  }
+  result['ms for 100 checks of what is over the chat'] = performance.now() - start;
   const parents = [];
   for (let e = chat; e !== document.body; e = e.parentElement) {
     if (/right-column|chat-shell/.test(e.className)) parents.push(name(e));
@@ -87,7 +92,7 @@ def wait_for(what, condition, timeout=30):
 def install_violentmonkey(name, directory):
     if name == "firefox":
         driver = browsers.firefox()
-        driver.install_web_extension(directory, temporary=True)
+        driver.install_web_extension(directory, permanent=False)
         time.sleep(3)
         return driver
     driver = browsers.edge(

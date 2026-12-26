@@ -276,7 +276,7 @@ class Twitch:
         self.app = Chatterino()
         self.inject_into = "content"
         # What GM_setValue stored
-        self.values = {"key": self.app.connection}
+        self.values = {"connection": self.app.connection}
         # What is typed into the next prompts. None cancels.
         self.answers = []
         self.server = Server(("127.0.0.1", 0), self.handler())
@@ -767,8 +767,8 @@ def test_not_in_frames_or_page_context(twitch):
     twitch.driver.switch_to.default_content()
 
     twitch.inject_into = "page"
-    for key in ({}, {"key": twitch.app.connection}):
-        twitch.values = dict(key)
+    for values in ({}, {"connection": twitch.app.connection}):
+        twitch.values = dict(values)
         twitch.open("/forsen")
         time.sleep(1.5)
         # It says why, but only once
