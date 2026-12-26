@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 import mss
@@ -17,8 +18,10 @@ import mss.tools
 from selenium.common.exceptions import (NoAlertPresentException,
                                         TimeoutException, WebDriverException)
 
-import test_userscript as fakes  # also makes scripts/ importable
-import browsers
+import stand_ins as fakes
+
+sys.path.insert(0, str(fakes.HERE.parents[1] / "scripts"))
+import browsers  # noqa: E402
 
 LINKS = "a[data-a-target='preview-card-image-link']"
 SIDEBAR = "a.side-nav-card__link, a[data-test-selector='recommended-channel']"
@@ -121,7 +124,7 @@ def install_violentmonkey(name, directory):
 
 def install_script(driver):
     page = fakes.Server(("127.0.0.1", 0), ScriptHandler)
-    fakes.threading.Thread(target=page.serve_forever, daemon=True).start()
+    threading.Thread(target=page.serve_forever, daemon=True).start()
     driver.set_page_load_timeout(10)
     try:
         driver.get(f"http://127.0.0.1:{page.server_port}/{fakes.SCRIPT.name}")
