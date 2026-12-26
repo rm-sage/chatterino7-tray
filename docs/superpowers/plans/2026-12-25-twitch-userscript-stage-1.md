@@ -30,7 +30,7 @@
 
 1. A browser on a monitor left of or above the main one (negative coordinates): the overlay lands on the chat. Test in Task 2.
 2. The key is pasted with spaces, quotes or a line break: it still works. Test in Task 8.
-3. Chatterino is started or restarted while a stream is already open: chat attaches within 5 s without reloading the page. Test in Tasks 8 and 9.
+3. Chatterino is started or restarted while a stream is already open: chat attaches within 5 s without reloading the page. Test in Task 9 (`test_with_the_real_userscript`) and Task 8.
 4. Another program's window lies over the browser: the overlay must not cover it. Test in Task 9.
 5. The chat is very narrow (FFZ can set its width): the overlay never becomes wider than the chat. Test in Task 9.
 
@@ -46,6 +46,8 @@ gh workflow run update.yml --ref twitch-userscript -f force=true
 ```
 
 "Run CI" below means this, then waiting in the background. Runs from this branch can't publish: `publish` requires `refs/heads/tray`. A run takes about 20 minutes, so write a task's tests and code together and prove a test can fail by naming, in the commit message, the line you removed to see it fail, for Tasks 3, 5 and 6. Python and JavaScript tests run in CI too, in under 5 minutes.
+
+The throwaway tests (`common.py`, `connection.py`, `geometry.py`, `matching.py`, `scale.py`) are on the branch `spike/userscript` until Task 10. They show how to drive both browsers, install Violentmonkey, find the coloured marker and change the scaling.
 
 ## Files
 
@@ -74,16 +76,16 @@ gh workflow run update.yml --ref twitch-userscript -f force=true
 **Interfaces:**
 - Produces: CI job `unit-tests`, running `chatterino-test.exe --gtest_filter=StreamState*:BrowserWindows*:UserscriptServer*:StreamTracker*:StreamOverlay*:SplitInput*:Updates.*`
 
-- [ ] **Step 1: Write `scripts/test_prepare.sh`.** It copies `scripts/` and `patches/` to a temporary folder, runs `prepare.sh <work> v2.5.6` there, and checks two cases: unchanged patches exit 0; with the same patch added again as `0002-copy.patch` (which `git am --3way` silently skips) it exits 1 and prints `expected 2 commits, got 1`.
+- [ ] **Step 1: Write `scripts/test_prepare.sh`.** It copies `scripts/` and `patches/` to a temporary folder, runs `prepare.sh <work> <tag>` there (tag as an argument, default `v2.5.6`), and checks two cases, with n the number of files in `patches/`: unchanged patches exit 0; with the last one added again as `9999-copy.patch` (which `git am --3way` silently skips) it exits 1 and prints `expected n+1 commits, got n`.
 - [ ] **Step 2: Run it.** `bash scripts/test_prepare.sh`. Expected: the second case fails, because `prepare.sh` exits 0.
 - [ ] **Step 3: In `prepare.sh`, after `git am`,** compare `git -C "$src" rev-list --count "$tag..HEAD"` with the number of files in `patches/` and fail with `::error::expected N commits, got M`. Say "patches" in its comments and errors.
 - [ ] **Step 4: Run it again.** Expected: both cases pass.
 - [ ] **Step 5: In `update.yml`:**
   - `concurrency.group: update-${{ github.ref }}`, so branch runs don't hold up the daily run
   - new job `unit-tests` (needs `prepare`, same `if` as `build`, parallel to it): the same steps up to "Install dependencies", then configure in `build-test` with `-DBUILD_TESTS=On -DBUILD_APP=OFF -DBUILD_WITH_CRASHPAD=Off`, without LTO, sccache key `sccache-tests-<qt version>`. Copy the CRT into `build-test/bin` before building, as upstream's `test-windows.yml` does. A separate job, because `BUILD_TESTS` puts test-only code into the application.
-  - run the filter above with `QT_QPA_PLATFORM=minimal`, and fail if the output doesn't contain `[  PASSED  ]` followed by a number above 0 (an empty filter passes otherwise)
+  - run the filter above with `QT_QPA_PLATFORM=minimal`, and fail if the exit code isn't 0, or if a name in the filter whose `tests/src/<name>.cpp` exists has no line starting with `[       OK ] <name>` (a suite that got lost in a merge would pass otherwise). A failed run is repeated up to 2 times with a `::warning::`, so a hiccup doesn't hold back an upstream release
   - `publish` needs `[prepare, build, unit-tests]`; `report` needs all four
-- [ ] **Step 6: In `FIXING.md`,** replace the single `git am`/amend recipe with one that applies `0001-*`, fixes and amends it, then does the same with `0002-*`, and checks that two files come out. Give each patch its own "must keep doing" list; for patch 2: a split never changes its channel, sending is blocked while unconfirmed, the server stays on 127.0.0.1 with every check, no taskbar icon. "The fork is no longer needed" becomes "drop patch 1 only". The revision is always raised in patch 1.
+- [ ] **Step 6: In `FIXING.md`,** replace the single `git am`/amend recipe with one that applies `0001-*`, fixes and amends it, then does the same with `0002-*`, and checks that two files come out. Give each patch its own "must keep doing" list; for patch 2: a split never changes its channel, sending is blocked while unconfirmed, the server stays on 127.0.0.1 with every check, no taskbar icon. "The fork is no longer needed" becomes "drop patch 1 only". The revision is always raised in patch 1. Whoever changes `prepare.sh` runs `scripts/test_prepare.sh` with the current tag.
 - [ ] **Step 7: Run CI.** Expected: `unit-tests` runs the existing `SplitInput*` and `Updates.*` tests and passes; `build` passes; `publish` is skipped.
 - [ ] **Step 8: Commit** `Prepare the pipeline for a second patch`.
 
@@ -135,7 +137,8 @@ QRect dockedMenu(const QRect &chat, PlayerSide side, int wanted, const QRect &br
 ```
 
 Rules the tests pin:
-- **Reported window size:** Firefox: `rect / dpr`. Chromium: `rect / scale`, or `frame / scale` if maximized. Only windows with the same `browser` and not minimized count.
+- **JSON values** (Task 8 sends exactly this): `browser` is `firefox` or `chromium`; Edge sends `chromium`. Every field is always there, except `page.screenX/screenY`, which Chromium leaves out. Without a visible chat, `chat` is all zeros, `player` is `right` and `show` is false, and the parser accepts that.
+- **Reported window size:** Firefox: `rect / dpr`. Chromium: `rect / scale`, or `frame / scale` if maximized. Only windows with the same `browser` and not minimized count. If none matches by position, the only window whose size matches and whose title belongs to the page is taken as `Title`: what a browser reports on a second monitor with other scaling wasn't measured.
 - **`chatOnScreen`:** Firefox: `(pageScreen + chat) * dpr`. Chromium: the one entry of `pages` whose size is within 4 px of `page * dpr`, plus `chat * dpr`; none or several give `nullopt`. `nullopt` as well if the result isn't inside `frame` with 4 px of slack.
 - **`titleBelongsTo`:** starts with the page title; an empty page title never belongs.
 - **`dockedMenu`:** same top and height as the chat for left/right, same left and width for above/below; `wanted` limited to the space up to the edge of `browserFrame`; touches the chat, never overlaps it.
@@ -144,6 +147,7 @@ Rules the tests pin:
 
 ```cpp
 TEST(StreamState, ParsesAValidMessage)    // every field of the spec's example, player "right"
+TEST(StreamState, ParsesChromiumWithoutScreenPositionAndWithoutAChat)
 TEST(StreamState, NullChannelIsEmpty)
 TEST(StreamState, LowercasesTheChannel)   // "ForSen" -> "forsen"
 TEST(StreamState, RefusesBadChannels)     // "/whispers", "a b", "", 26 letters, "ä", 5
@@ -169,6 +173,8 @@ TEST(BrowserWindows, ChatPositionEdge)
 // dpr 1.25, pages {{91,210,1100,640}, {0,0,300,640}}, page {880,512} -> the first
 TEST(BrowserWindows, EdgeWithTwoEqualPagesGivesNothing)
 TEST(BrowserWindows, MonitorLeftOfAndAboveTheMainOne)  // window at {-1920,-400}
+TEST(BrowserWindows, SecondMonitorWithOtherScaling)
+// Edge, rect x 2020, scale 1.5: reported x 1347 -> Position, x 1987 -> Title
 TEST(BrowserWindows, ChatOutsideTheWindowGivesNothing)
 TEST(BrowserWindows, MenuOnEachSide)
 // chat {0,100,340,900}, frame {0,0,1920,1032}, wanted 300:
@@ -226,7 +232,9 @@ TEST(UserscriptServer, BodyInSeveralPackets)
 TEST(UserscriptServer, RefusesPathMethodHostAndOrigin)
 // GET, OPTIONS, "/v1/state/", Host "localhost:p", "evil.com", two Hosts,
 // Origin "https://www.twitch.tv", "null", "http://127.0.0.1:p"
-TEST(UserscriptServer, RefusesWrongKeys)            // none, empty, prefix, longer, two headers
+TEST(UserscriptServer, RefusesWrongKeys)
+// none, empty, prefix, longer, two headers; and a server without a key refuses everything
+TEST(UserscriptServer, RefusesBrokenBodies)         // "{", "[]", channel "/whispers" -> 400
 TEST(UserscriptServer, RefusedRequestsNeverReachTheHandler)
 TEST(UserscriptServer, RefusesTooMuch)              // 8193 byte body, 9 KB of headers
 TEST(UserscriptServer, AnswersOtherProtocols)       // 409
@@ -239,7 +247,7 @@ TEST(UserscriptServer, OldKeyStopsWorking)          // setKey
 TEST(UserscriptServer, OnlyListensOnLoopback)       // serverAddress() == LocalHost
 ```
 
-- [ ] **Step 2: Implement it.** `QTcpServer` + `boost::beast::http::request_parser<string_body>` with `eager(true)` (without it a body that arrives with its headers is never read), `header_limit(8192)`, `body_limit(8192)`. The socket owns its parser and timer and is deleted on disconnect. Compare lengths, then `CRYPTO_memcmp`. Copy the state and finish with the parser before calling the handler, because it can start a nested event loop. Don't log the key or headers.
+- [ ] **Step 2: Implement it.** `QTcpServer` + `boost::beast::http::request_parser<string_body>` with `eager(true)` (without it a body that arrives with its headers is never read), `header_limit(8192)`, `body_limit(8192)`. The socket owns its parser and timer and is deleted on disconnect. Compare lengths, then `CRYPTO_memcmp`; if the server's own key is empty, answer 401 to everything. Copy the state and finish with the parser before calling the handler, because it can start a nested event loop. Don't log the key or headers.
 - [ ] **Step 3: Run CI.** Expected: `UserscriptServer*` passes. If `ReportsATakenPort` fails because Windows shares the port, set `SO_EXCLUSIVEADDRUSE` on a native socket and pass it with `setSocketDescriptor`.
 - [ ] **Step 4: Commit** (amend patch 2).
 
@@ -274,7 +282,8 @@ TEST_F(SplitInputCompletionTest, BlockedSendKeepsTheText)
     EXPECT_EQ("hello", this->input.getInputText());
 }
 TEST_F(SplitInputCompletionTest, LockedChannelHasNoDialog)
-// lockChannel(); changeChannel(); findChildren<SelectChannelDialog *>() is empty
+// lockChannel(); changeChannel(); split.findChildren<BaseWindow *>().size() is unchanged
+// (SelectChannelDialog has no Q_OBJECT, so it can't be searched for)
 ```
 
 - [ ] **Step 2: Implement the hooks.**
@@ -307,6 +316,7 @@ public:
     virtual void show(const Placement &placement) = 0;  // also unblocks
     virtual void block() = 0;  // keep showing, refuse to send
     virtual void hide() = 0;
+    virtual bool isShown() const = 0;  // false too if the owner closed it (Alt+F4)
 };
 class StreamTracker {
 public:
@@ -327,15 +337,20 @@ public:
 };
 ```
 
-Rules, each with a test:
+Rules, each with a test. "Showable" means the message has `visible` and `show`.
 1. **Order:** a `seq` not above the tab's last one changes nothing, and returns whether that tab is shown now.
-2. **Which window:** a tab without one gets a `Position` or `Title` match; otherwise the foreground window, if `focused` and it's in the list; otherwise nothing. A tab with one keeps it until a different window matches (`Position` or `Title`) in two messages in a row.
-3. **Which tab:** a window shows one tab. A different visible tab takes over if the window's title belongs to it, or doesn't belong to the current tab.
-4. **Hiding:** `visible` or `show` false hides the overlay only if it comes from the tab that is shown.
-5. **Title change:** if the new title belongs to the current tab's last reported title, nothing happens. If it belongs to another known visible tab, that one takes over at once. Otherwise block, and hide 150 ms later unless a newer message from the current tab with `visible` and `show` arrives.
+2. **Which window:** a tab without one gets a `Position` or `Title` match; otherwise the foreground window, if `focused` and it's in the list; otherwise nothing. A tab with one keeps it until a different window matches in two messages in a row. The first of those neither shows nor moves anything (hiding still works). When the tab changes window, the old window's view is hidden at once if it still shows that tab.
+3. **Which tab:** a window shows one tab. A different showable tab takes over if the window's title belongs to it, or doesn't belong to the current tab.
+4. **Hiding:** a message that isn't showable hides the overlay only if it comes from the tab that is shown.
+5. **Title change:**
+   - The new title belongs to the current tab's last reported title: a pending hide is cancelled, and the view is shown again if that tab's last message was showable. Otherwise nothing happens.
+   - It belongs to another tab *of this window* whose last message was showable and is less than 6 s old: that one takes over at once.
+   - Anything else: block, and hide 150 ms later, unless a newer showable message from the current tab arrives *whose title the window's title belongs to*. Its other messages only update the stored state: a message sent just before the tab was closed must not unblock it. After the hide, a showable message that matches this window by rule 2 shows it again, whatever its title.
 6. **Silence:** hidden 6 s after the last message of the tab.
 7. **Moving:** the overlay moves by the same amount as the browser window's frame, without waiting for the page.
-8. `show` is only called if the placement changed or the view is hidden or blocked.
+8. **Old positions:** during a drag or resize, the page's numbers lag behind. If the tab is already shown in its window, and `chatOnScreen` gives nothing or the message's `window` doesn't match the window's current position, the view keeps its place from rule 7 but takes the message's channel, and the reply is attached. It hides if no message could be placed for 500 ms.
+9. **Minimizing** hides at once. Until it's restored, `moved` is ignored and messages only update the stored state; the first showable message afterwards places it from the current frame.
+10. `show` is only called if the placement changed, the view is blocked, or `isShown()` is false.
 
 - [ ] **Step 1: Write the tests** with a fake view that records its calls, a list of fake windows, and a hand-moved clock.
 
@@ -348,8 +363,11 @@ TEST(StreamTracker, SwitchingTabsInOneWindow)
 TEST(StreamTracker, EdgeTitleArrivesAfterThePage)
 // page reports "New", 211 ms later titleChanged("New - Microsoft Edge") -> no block()
 TEST(StreamTracker, OtherTabBlocksThenHides)        // block at once, hide at 150 ms, not at 149
-TEST(StreamTracker, ConfirmedTitleKeepsShowing)     // message after 100 ms -> show, no hide
-TEST(StreamTracker, KnownTabTakesOverOnTitleChange) // without a new message
+TEST(StreamTracker, ConfirmedTitleKeepsShowing)     // message with the new title after 100 ms
+TEST(StreamTracker, MessageWithTheOldTitleDoesntConfirm)  // stays blocked, hidden at 150 ms
+TEST(StreamTracker, TitleThatComesBackCancelsTheHide)     // old title again after 100 ms
+TEST(StreamTracker, KnownTabTakesOverOnTitleChange)
+// without a new message; not if it's in another window or its last message is 6 s old
 TEST(StreamTracker, HiddenTabCantHideAnotherOne)
 TEST(StreamTracker, SilentPageDisappears)           // shown at 5.9 s, hidden at 6 s
 TEST(StreamTracker, WakesFromSleep)                 // clock jumps 8 h: hidden, next message shows it
@@ -358,8 +376,15 @@ TEST(StreamTracker, TypingInChatterinoKeepsIt)      // focused false, foreground
 TEST(StreamTracker, AmbiguousUsesTheFocusedWindow)  // and nothing if not focused
 TEST(StreamTracker, TwoWindowsShowTwoStreams)
 TEST(StreamTracker, FollowsTheBrowser)              // frame +30,+40 -> chat +30,+40
+TEST(StreamTracker, StalePositionDuringADrag)
+// frame +30, old position in the message -> not hidden, not moved back; a new channel switches
+TEST(StreamTracker, NoPositionForHalfASecondHides)
+TEST(StreamTracker, NoPositionMeansNotAttached)     // a tab that isn't shown yet -> false
+TEST(StreamTracker, TabDraggedToAnotherWindow)
+// first message shows nothing, second shows it there; the old window's view stays hidden
+TEST(StreamTracker, MinimizeAndRestore)             // moved to -32000 -> no call; then the right place
+TEST(StreamTracker, ShowsAgainIfTheViewWasClosed)
 TEST(StreamTracker, ClosedWindowDropsItsView)       // and a later message is safe
-TEST(StreamTracker, NoPositionMeansNotAttached)     // chatOnScreen nullopt -> false, hidden
 TEST(StreamTracker, BackgroundChannelsStayThreeMinutes)
 ```
 
@@ -388,7 +413,7 @@ public:
 };
 ```
 
-- [ ] **Step 1: Write the tests** (mock application copied from `tests/src/SplitInput.cpp`):
+- [ ] **Step 1: Write the tests.** Copy the mock application from `tests/src/SplitInput.cpp`, with a `MockTwitchIrcServer` subclass whose `getOrAddChannel` returns one `mock::MockChannel` per name and keeps it: the base class returns null, and a real `TwitchChannel` would need emote providers the mock doesn't have. Open the menu through a `SplitInput` subclass with `using SplitInput::openEmotePopup;`, called through a member pointer.
 
 ```cpp
 TEST_F(StreamOverlayTest, OneSplitPerChannel)
@@ -398,7 +423,12 @@ TEST_F(StreamOverlayTest, TextStaysWithItsChannel)
 TEST_F(StreamOverlayTest, KeepsFiveAndNotDropsUnsentText)
 // text in "a", then b..f: "a" still there, "b" dropped
 TEST_F(StreamOverlayTest, BlockedUntilShownAgain)
-// block(): sendBlocked and !isEnabled(); show(): neither
+// block(): sendBlocked; header, messages and user cards disabled; the text box keeps its
+// focus and accepts text. show(): everything enabled, focus unchanged
+TEST_F(StreamOverlayTest, FocusDoesntFollowToAnotherChannel)
+// text box of "a" focused, show "b": no text box has the focus
+TEST_F(StreamOverlayTest, ReplyPopupWithTextComesBack)
+// text in a popup's input; show "b" then "a", and hide() then show(): visible, text kept
 TEST_F(StreamOverlayTest, HidingBlocksToo)
 TEST_F(StreamOverlayTest, SwitchingClosesTheEmoteMenu)
 TEST_F(StreamOverlayTest, DoesntKeepTheApplicationAlive)
@@ -409,10 +439,12 @@ TEST_F(StreamOverlayTest, DoesntKeepTheApplicationAlive)
   - Constructor: `BaseWindow({Frameless, TopMost, DisableLayoutSave, ClearBuffersOnDpiChange})`, then in the body `setWindowFlags(Qt::Tool | Qt::FramelessWindowHint)`, `WA_ShowWithoutActivating`, `WA_QuitOnClose` off. `TopMost` only stops BaseWindow from changing the order itself; `setWindowFlags` removes the real hint. Say so in a comment. Override `drawOutline` to draw nothing.
   - Title `Chatterino - <channel>`; the tests in Task 9 read it.
   - A `QStackedWidget` with one `Split` per channel: `setChannel(getOrAddChannel(name))` once, then `lockChannel()`, and `emotePopupDock` set. Pass the channel itself, never the "watching" one. If `channelChanged` ever fires with another name, delete that split.
-  - Position with `SetWindowPos` in physical pixels, `SWP_NOACTIVATE`, only if it changed; `setMinimumSize(1, 1)`, so a narrow chat isn't exceeded.
-  - Switching: close emote menus of the split and of its reply popups (`findChildren<SplitInput *>()`), hide popups that contain text, `deleteLater()` the other `DraggablePopup`s and `close()` the rest. Hiding hides them all, since they are windows of their own.
-  - Dropping a split: never while `QApplication::activeModalWidget()` is set (its filter dialog lives on the stack).
-  - Emote menu: 300 logical pixels wanted, repositioned with the overlay, hidden with it. Convert to logical coordinates of the menu's screen.
+  - `block()` sets `sendBlocked` and disables the split's header, pinned banner, `ChannelView`s and user cards, never the overlay or a text box: Qt takes the focus from a disabled widget and doesn't give it back, and titles change in the middle of typing.
+  - Showing another channel clears the keyboard focus instead of passing it on. Otherwise, half a message typed during a raid would end up in the next channel. Qt moves the focus by itself when a focused widget is hidden, so clear it explicitly.
+  - Position with `SetWindowPos` in physical pixels, `SWP_NOACTIVATE`, if `GetWindowRect` differs from the wanted rectangle (never compare with the last one requested). Read it again and repeat once, and once more in a queued call after `WM_DPICHANGED`: on a monitor with other scaling, Qt resizes the window by itself. The same goes for a visible emote menu. `setMinimumSize(1, 1)`, so a narrow chat isn't exceeded.
+  - Switching: close emote menus of the split and of its reply popups (`findChildren<SplitInput *>()`), hide popups that contain text, `deleteLater()` the other `DraggablePopup`s and `close()` the rest. Hiding hides them all, since they are windows of their own. Remember per split which popups the overlay hid (`QPointer`s, without emote menus) and show them again with their channel, without activating them.
+  - Dropping a split: never while `QApplication::activeModalWidget()` or `activePopupWidget()` is set (its dialogs live on the stack).
+  - Emote menu: 300 logical pixels wanted, repositioned with the overlay, hidden with it. Convert to logical coordinates of the menu's screen. `restack()` also puts visible menus directly above the overlay, and runs after a menu is shown; BaseWindow drops the owner of such windows, so they'd stay behind the browser.
   - Deactivation: `unpause()` and `updateLastReadMessage()`, as `Window::event` does. Activation: `restack()`, which then puts the browser directly below the overlay, so the overlay never floats over a third window.
   - `getGIFTimer()->registerOpenOverlayWindow()` while visible, or emotes freeze when "animate only when focused" is on.
 - [ ] **Step 3: Run CI.** Expected: `StreamOverlay*` passes.
@@ -452,6 +484,8 @@ The key is a plain `Setting`, not a `QStringSetting`: those are restored when th
 - [ ] **Step 1: Implement `StreamOverlays`.**
   - Window list: visible top-level windows of `firefox.exe`, `msedge.exe`, `chrome.exe`, `brave.exe`, `vivaldi.exe`, `opera.exe`, `librewolf.exe`, `waterfox.exe`; any program if `attachExtensionToAnyProcess` is on (Chromium if its window class is `Chrome_WidgetWin_1`). Close every process handle.
   - `SetWinEventHook`, out of context, for location, reorder, foreground, name, minimize, and destroy of known browser windows; a `QTimer` set to `nextDeadline()`; a 1 s timer as a fallback while an overlay is visible. Check `IsWindow` and the process id, since handles are reused.
+  - If a browser window is destroyed while a modal dialog or popup menu is open, call `minimized(id)` now and `closed(id)` from the 1 s timer once none is.
+  - Before every `listen`, create and save the key if it's empty.
   - Rebinding the port waits 500 ms after a change; the spin box changes it on every keystroke. Retry `listen` every 5 s while it's enabled and the port is taken.
   - Keep `ChannelPtr`s for `warmChannels()`. Set the watching channel on `show`, as `NativeMessaging.cpp` does.
   - `status()`: `Off`, `Ready on port 38917`, or `Port 38917 is used by another program`.
@@ -476,15 +510,16 @@ Decisions:
 - **`show`** is false when hidden, in `document.fullscreenElement`, switched off from the menu, or something is over the chat.
 - **Side of the player:** the direction in which the two rectangles are furthest apart. Without a player: right if the chat is in the left half of the page, else left.
 - **Over the chat:** 3×5 points, 8 px inside the chat. The first element from `elementsFromPoint` that isn't in `.ffz__tooltip, #seventv-tooltip-container, .tw-tooltip-wrapper, [role="tooltip"], .celebration__overlay` decides: outside the column means yes. Inside it, yes if it's in, or a visible match overlaps the chat for: `[role="dialog"], [data-a-target="emote-picker"], .ffz--emote-picker, .viewer-card, .chat-settings__popover, [data-a-target="chat-settings-balloon"], .reward-center__content, #community-tab-content`. Steps aside at once, comes back after 250 ms clear.
-- **Changes** are noticed through `ResizeObserver`, `MutationObserver` (chat column, `<title>`), `transitionend`, `scroll`, `resize`, `visibilitychange`, `pagehide`, `pageshow`, and a 200 ms timer that compares URL and rectangles, because neither observer sees a move or an address change.
-- **Way back:** the overlay covers Twitch's own buttons in this stage, so the menu has **Show Twitch's chat in this tab** / **Show Chatterino in this tab**. Also **Enter key**. Nothing of Twitch's is hidden in this stage.
+- **Changes** are noticed through `ResizeObserver`, `MutationObserver` (chat column, `<title>`), `transitionend`, `scroll`, `resize`, `visibilitychange`, `pagehide`, `pageshow`, and a 200 ms timer that compares the URL, the rectangles, `screenX/Y`, `outerWidth/Height` and `mozInnerScreenX/Y`, because no event reports an address change or a moved window.
+- **Way back:** the overlay covers Twitch's own buttons in this stage, so the menu has **Show Twitch's chat in this tab** / **Show Chatterino in this tab**, registered with a fixed `id`, so that the new text replaces the old one. Also **Enter key**. Nothing of Twitch's is hidden in this stage.
 - **Key:** asked for with `prompt` on the first live channel, only if `GM_info.injectInto` is `content` and `window.top === window`. Accepts `port:key` after removing spaces, line breaks and quotes. On 401 it says once that the key is wrong and stops asking until the menu is used. On 409 it says which side is older.
 
 - [ ] **Step 1: Write `page.html`** (right column with chat, player, buttons that open a dialog in and outside the column, a tooltip, classes to swap sides, portrait layout and collapse; `pushState` navigation that replaces the chat element) and `test_userscript.py`. The tests load the script behind stand-ins for `GM_*` and a local server that records messages, in Firefox and Edge:
 
 ```python
-def test_reports_the_channel()             # /ForSen -> "forsen", rect equals getBoundingClientRect
-def test_reserved_and_deep_paths()         # /directory, /search, /forsen/videos -> channel None, show False
+def test_reports_the_channel()             # /ForSen -> "forsen", rect equals getBoundingClientRect, browser
+def test_reserved_and_deep_paths()         # /directory, /search, /forsen/videos -> channel None, show False, chat zeros
+def test_missing_parts()                   # first selector missing: the next one; none: show False
 def test_channel_change_without_reload()   # within 0.5 s, although the chat element is replaced
 def test_player_side()                     # right column "left", swapped "right", portrait "above"/"below"
 def test_steps_aside_and_returns()         # dialog outside, dialog inside, emote picker
@@ -499,12 +534,12 @@ def test_server_starts_later()             # attached within 5 s, no reload
 def test_not_in_frames_or_page_context()   # no prompt, no request
 def test_key_with_spaces_and_quotes()
 def test_wrong_key_asks_once()
-def test_menu_switches_to_twitch_chat()
+def test_menu_switches_to_twitch_chat()   # and only one of the two entries is there
 def test_nothing_of_the_page_is_changed()  # the chat's outerHTML is the same before and after
 def test_key_never_reaches_the_page()      # not in the DOM, localStorage or console
 ```
 
-- [ ] **Step 2: Add `userscript.yml`:** on push to `tray` and `twitch-userscript` with changes in `userscript/**`, and on dispatch; Windows; runs the tests in both browsers in parallel. A separate job that doesn't block runs the script in real Violentmonkey 2.50.0 on a live Twitch channel, logged out, against a recording server, to see whether the real selectors match.
+- [ ] **Step 2: Add `userscript.yml`:** on push to `tray` and `twitch-userscript` with changes in `userscript/**`, `scripts/browsers.py` or the workflow itself, and on dispatch; Windows; runs the tests in both browsers in parallel. A separate job that doesn't block runs the script in real Violentmonkey 2.50.0 on a live Twitch channel, logged out, against a recording server, to see whether the real selectors match.
 - [ ] **Step 3: Run it.** Expected: the tests fail, as there's no script.
 - [ ] **Step 4: Write the script.** One file, three parts: page, state, connection.
 - [ ] **Step 5: Run it.** Expected: all pass in both browsers, and the live job reports a channel, a chat rectangle and a side.
@@ -512,12 +547,14 @@ def test_key_never_reaches_the_page()      # not in the DOM, localStorage or con
 
 ### Task 9: Real app, real browsers
 
-**Files:** Create `scripts/test_overlay.py`; modify `.github/workflows/update.yml` (after "Test close to tray"), `scripts/test_tray.py` (`App.__init__` takes extra settings)
+**Files:** Create `scripts/test_overlay.py`; modify `.github/workflows/update.yml` (after "Test close to tray"), `scripts/test_tray.py` (`App.__init__` takes extra settings; `SetProcessDpiAwarenessContext(-4)` instead of `SetProcessDPIAware()`; `find` compares with the width times the window's scaling)
 
 **Interfaces:**
 - Consumes: `browsers.py`, `App` from `test_tray.py`, the `Chatterino - <channel>` title
 
 The test page is the coloured marker page from the throwaway tests. The test reads the page's numbers with Selenium and sends the messages itself, so it controls their order. The overlay is found by title and process.
+
+In `update.yml` it's a step of its own with its own time limit. Each case gets up to 3 attempts, each with a new app and browser; passing only on a retry prints a `::warning::`, and three failures fail the job. A single hiccup must not hold back an upstream release.
 
 - [ ] **Step 1: Write the tests,** each in Firefox and Edge unless noted:
 
@@ -525,20 +562,25 @@ The test page is the coloured marker page from the throwaway tests. The test rea
 def test_covers_the_chat()            # within 2 px: normal, maximized, zoom 90 and 125, chat left and right
 def test_narrow_chat()                # 120 px wide: the overlay is exactly as wide
 def test_no_taskbar_icon()            # WS_EX_TOOLWINDOW, not WS_EX_APPWINDOW
-def test_changes_channel()            # the title follows; a late message changes nothing
+def test_changes_channel()            # the title follows; a late and a repeated message change nothing
+def test_text_stays_with_its_channel() # type "hi" in "a"; in "b" Ctrl+A, Ctrl+C copies nothing; back in "a" it copies "hi"
+def test_with_the_real_userscript()   # page.html and the real script, whose requests a proxy passes to the app:
+                                      # key entered as port:key, appears, follows pushState, hides on /directory,
+                                      # back within 5 s after the app restarts, without a reload
 def test_two_windows_side_by_side()   # two overlays, each on its own window
 def test_page_goes_silent()           # hidden after 6 to 7.5 s
-def test_other_tab_without_a_message()  # hidden within 0.5 s
+def test_other_tab_without_a_message()  # hidden within 1 s of the native title changing
 def test_follows_and_minimizes()      # move the browser 200 px without a message; minimize, restore
 def test_other_window_stays_on_top()  # a third window over the chat: WindowFromPoint is that window
 def test_emote_menu_side()            # Ctrl+E: a second tool window, touching the chat on the player's side,
-                                      # same height; the side changes with the next message
+                                      # same height; the side changes with the next message; still on top
+                                      # after clicking the page and after picking an emote
 def test_restart()                    # quit and start the app: attached again by the next message
 def test_tray_and_quit()              # hidden to the tray the overlay stays; quit ends the process, exit code 0
 def test_off_by_default()             # nothing listens on 38917
 ```
 
-- [ ] **Step 2: Repeat `test_covers_the_chat` and `test_emote_menu_side` at 150%,** switching the scaling as the throwaway `scale.py` did.
+- [ ] **Step 2: Repeat `test_covers_the_chat` and `test_emote_menu_side` at 150%,** switching the scaling as the throwaway `scale.py` did, in a new Python process with a new app and browsers. Check that `GetDpiForWindow` of the overlay is 144.
 - [ ] **Step 3: Run CI.** Fix what fails in the task that owns it. Expected: everything passes; screenshots of each case are uploaded.
 - [ ] **Step 4: Look at the screenshots:** overlay and menu are readable, no border, nothing covered.
 - [ ] **Step 5: Commit** `Test the overlay with real browsers`.
@@ -547,10 +589,10 @@ def test_off_by_default()             # nothing listens on 38917
 
 **Files:** Modify `.github/workflows/userscript.yml`, `README.md`, `source/src/common/TrayFork.hpp` (patch 1, revision `"2"`); outside the repository, the weekly task `chatterino-tray-fix-updates`
 
-- [ ] **Step 1: Add the release job to `userscript.yml`:** only on `tray`, after the browser tests; copies the script to the branch `userscript-release` (created if missing, contains only that file). It fails if the file differs from the released one and `@version` isn't higher. Test the comparison with `1.9.0` → `1.10.0` (higher), equal, and lower.
+- [ ] **Step 1: Add the release job to `userscript.yml`:** only on `tray`, after the browser tests; copies the script to the branch `userscript-release` (created if missing, contains only that file). It has `permissions: contents: write` and a checkout that keeps its credentials. On `twitch-userscript` it does everything, but pushes with `--dry-run`. It fails if the file differs from the released one and `@version` isn't higher. Test the comparison with `1.9.0` → `1.10.0` (higher), equal, and lower.
 - [ ] **Step 2: Update `README.md`:** what it does, setup as in the spec's "Setup, once", turning off the official extension, **Allow User Scripts** in Edge, and what stage 1 doesn't do yet (points and pins need "Show Twitch's chat in this tab").
 - [ ] **Step 3: Update the weekly task's text:** two patches, `scripts/test_overlay.py` and the unit tests are protected like `test_tray.py`, upstream tray support means dropping patch 1 only.
-- [ ] **Step 4: Raise the revision in patch 1, export both patches, run CI** from this branch. Expected: all jobs pass, `publish` skipped.
+- [ ] **Step 4: Raise the revision in patch 1, export both patches, run `scripts/test_prepare.sh` and CI** from this branch. Expected: all jobs pass, `publish` skipped, and `userscript.yml` passes with its dry run.
 - [ ] **Step 5: Whole-branch review,** then **stop and ask the owner** before merging into `tray`: that push publishes the update to their Chatterino.
 - [ ] **Step 6: After their yes:** merge, push, wait for both workflows, check that the release and the userscript link can be downloaded, delete the `spike/userscript` branch.
 - [ ] **Step 7: Give the owner the list to try by hand:** setup, switching streams quickly, chat on the left with FFZ and 7TV on, the emote menu, 150% and mixed scaling if they have it.
