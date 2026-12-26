@@ -292,6 +292,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          # CXX_FLAGS: upstream raises /Ob1 to /Ob2 for src/ only, and then the
+          # tests can't use its precompiled header
           cmake `
               -DCCACHE_FOUND=OFF `
               -G Ninja `
@@ -300,6 +302,7 @@ jobs:
               -DCMAKE_RC_COMPILER=llvm-rc `
               -DCMAKE_LINKER_TYPE=LLD `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+              "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Zi /O2 /Ob2 /DNDEBUG" `
               -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
               -DUSE_PRECOMPILED_HEADERS=ON `
               -DBUILD_TESTS=On `
