@@ -6,9 +6,9 @@ Subject: [PATCH] feat: show the chat over Twitch in the browser
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  src/CMakeLists.txt                  |    8 +
- src/singletons/StreamTracker.cpp    |  694 +++++++++
- src/singletons/StreamTracker.hpp    |  178 +++
- src/singletons/UserscriptServer.cpp |  367 +++++
+ src/singletons/StreamTracker.cpp    |  740 ++++++++
+ src/singletons/StreamTracker.hpp    |  186 ++
+ src/singletons/UserscriptServer.cpp |  367 ++++
  src/singletons/UserscriptServer.hpp |   64 +
  src/singletons/WindowManager.cpp    |    2 +-
  src/util/BrowserWindows.cpp         |  233 +++
@@ -25,10 +25,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/CMakeLists.txt                |    4 +
  tests/src/BrowserWindows.cpp        |  478 ++++++
  tests/src/SplitInput.cpp            |  328 ++++
- tests/src/StreamState.cpp           |  356 +++++
- tests/src/StreamTracker.cpp         | 2224 +++++++++++++++++++++++++++
- tests/src/UserscriptServer.cpp      | 1084 +++++++++++++
- 23 files changed, 6505 insertions(+), 6 deletions(-)
+ tests/src/StreamState.cpp           |  356 ++++
+ tests/src/StreamTracker.cpp         | 2451 +++++++++++++++++++++++++++
+ tests/src/UserscriptServer.cpp      | 1084 ++++++++++++
+ 23 files changed, 6786 insertions(+), 6 deletions(-)
  create mode 100644 src/singletons/StreamTracker.cpp
  create mode 100644 src/singletons/StreamTracker.hpp
  create mode 100644 src/singletons/UserscriptServer.cpp
@@ -83,10 +83,10 @@ index 24cfe48b57794ee28bd2ae39a65752f0ba9316a7..9d40316093459c73ed151e17cea78921
          util/ThreadGuard.hpp
 diff --git a/src/singletons/StreamTracker.cpp b/src/singletons/StreamTracker.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f211460d7d42e
+index 0000000000000000000000000000000000000000..d5f8261c0785a44a631558bc218c20b025a78683
 --- /dev/null
 +++ b/src/singletons/StreamTracker.cpp
-@@ -0,0 +1,694 @@
+@@ -0,0 +1,740 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -135,8 +135,6 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    {
 +        return this->isAttached(state.tab);
 +    }
-+    tab.state = state;
-+    tab.heard = now;
 +
 +    const auto windows = this->windows_();
 +    // remove() changes the list only later, in sync()
@@ -149,8 +147,13 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    }
 +    for (const auto &window : windows)
 +    {
-+        see(*this->findOrAdd(window.id), window, now);
++        const auto overlay = this->findOrAdd(window.id);
++        see(*overlay, window, now);
++        this->seeTitle(*overlay, window, window.title, now);
 +    }
++
++    tab.state = state;
++    tab.heard = now;
 +
 +    // Where the page was until now
 +    auto previous = this->find(tab.window);
@@ -159,17 +162,27 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +        previous = nullptr;
 +    }
 +
++    const auto *found = this->match(tab, windows);
++    const auto *window = this->chooseWindow(
++        tab, findWindow(windows, tab.window), found, now);
 +    if (!isShowable(state))
 +    {
-+        tab.candidate = 0;
 +        if (previous)
 +        {
 +            hide(*previous);
 +        }
++        if (window != nullptr && window == found &&
++            titleBelongsTo(window->title, state.title))
++        {
++            // It's in front, but doesn't want a chat over it. What is shown
++            // there could be from a tab that was just closed.
++            const auto overlay = this->findOrAdd(window->id);
++            hide(*overlay);
++            overlay->tab = state.tab;
++        }
 +    }
 +    else
 +    {
-+        const auto *window = this->chooseWindow(tab, windows, now);
 +        if (previous && previous->id != tab.window)
 +        {
 +            hide(*previous);
@@ -213,14 +226,6 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +void StreamTracker::titleChanged(WindowId id, const QString &title,
 +                                 Clock::time_point now)
 +{
-+    for (auto &[name, tab] : this->tabs_)
-+    {
-+        if (tab.candidate == id && !titleBelongsTo(title, tab.state.title))
-+        {
-+            tab.candidateExpired = true;
-+        }
-+    }
-+
 +    const auto windows = this->windows_();
 +    const auto *window = findWindow(windows, id);
 +    if (window == nullptr)
@@ -230,37 +235,7 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    }
 +    const auto overlay = this->findOrAdd(id);
 +    see(*overlay, *window, now);
-+
-+    auto *tab = this->tabWithTitle(id, title, now);
-+    auto *current = this->currentTab(*overlay, now);
-+    if (current != nullptr && titleBelongsTo(title, current->state.title) &&
-+        (tab == nullptr ||
-+         tab->state.title.size() <= current->state.title.size()))
-+    {
-+        tab = current;
-+    }
-+    if (tab != nullptr)
-+    {
-+        if (isShowable(tab->state) && isFrom(*tab, id) && !window->minimized &&
-+            (tab != current || overlay->mode != Mode::Shown))
-+        {
-+            tab->window = id;
-+            place(*overlay, *tab, *window, now);
-+        }
-+    }
-+    else if (overlay->mode != Mode::Hidden)
-+    {
-+        overlay->mode = Mode::Blocked;
-+        if (!overlay->titleDeadline)
-+        {
-+            overlay->titleDeadline = now + CONFIRM_TITLE;
-+        }
-+    }
-+    else
-+    {
-+        // The page that waits isn't in front anymore
-+        overlay->positionDeadline.reset();
-+    }
++    this->seeTitle(*overlay, *window, title, now);
 +    this->sync();
 +}
 +
@@ -357,6 +332,14 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    return tab.candidate == id || (tab.candidate == 0 && tab.window == id);
 +}
 +
++/// Whether the page is in front of a window with this title. Many titles start
++/// with "Twitch", so a page that is still loading doesn't count.
++bool StreamTracker::isInFront(const Tab &tab, const QString &title)
++{
++    return tab.state.title != "Twitch" &&
++           titleBelongsTo(title, tab.state.title);
++}
++
 +void StreamTracker::hide(Overlay &overlay)
 +{
 +    overlay.mode = Mode::Hidden;
@@ -399,6 +382,57 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    placement.browserFrame = window.frame;
 +}
 +
++/// Notices a change of the window's title, and decides from it which page is in
++/// front. The title in the list can be newer than the last titleChanged().
++void StreamTracker::seeTitle(Overlay &overlay, const BrowserWindow &window,
++                             const QString &title, Clock::time_point now)
++{
++    if (overlay.title == title)
++    {
++        return;
++    }
++    overlay.title = title;
++    for (auto &[name, tab] : this->tabs_)
++    {
++        if (tab.candidate == overlay.id && !isInFront(tab, title))
++        {
++            tab.candidateExpired = true;
++        }
++    }
++
++    auto *tab = this->tabWithTitle(overlay.id, title, now);
++    auto *current = this->currentTab(overlay, now);
++    if (current != nullptr && isInFront(*current, title) &&
++        (tab == nullptr ||
++         tab->state.title.size() <= current->state.title.size()))
++    {
++        tab = current;
++    }
++    if (tab != nullptr)
++    {
++        if (isShowable(tab->state) && isFrom(*tab, overlay.id) &&
++            !window.minimized &&
++            (tab != current || overlay.mode != Mode::Shown))
++        {
++            tab->window = overlay.id;
++            place(overlay, *tab, window, now);
++        }
++    }
++    else if (overlay.mode != Mode::Hidden)
++    {
++        overlay.mode = Mode::Blocked;
++        if (!overlay.titleDeadline)
++        {
++            overlay.titleDeadline = now + CONFIRM_TITLE;
++        }
++    }
++    else
++    {
++        // The page that waits isn't in front anymore
++        overlay.positionDeadline.reset();
++    }
++}
++
 +/// Where the page's chat is, or nothing if the last message doesn't tell that
 +/// or could be out of date
 +std::optional<QRect> StreamTracker::findChat(const Overlay &overlay,
@@ -411,7 +445,7 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    // window moved recently.
 +    const auto isStill = !overlay.movedAt ||
 +                         (now - *overlay.movedAt >= POSITION_LAG &&
-+                          tab.heard > *overlay.movedAt);
++                          tab.heard >= *overlay.movedAt);
 +    if (window.browser == BrowserKind::Firefox && !isStill &&
 +        !isUpToDate(tab.state, window))
 +    {
@@ -488,15 +522,12 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    return true;
 +}
 +
-+/// Finds and sets the page's window. Returns nothing if this message may not be
-+/// shown in it.
-+const BrowserWindow *StreamTracker::chooseWindow(
-+    Tab &tab, const std::vector<BrowserWindow> &windows, Clock::time_point now)
++/// Finds the window that the page's last message must be from, or nothing if
++/// that isn't certain
++const BrowserWindow *StreamTracker::match(
++    const Tab &tab, const std::vector<BrowserWindow> &windows) const
 +{
 +    const auto &state = tab.state;
-+    const auto candidate = std::exchange(tab.candidate, 0);
-+    const auto isExpired = std::exchange(tab.candidateExpired, false);
-+
 +    const auto *own = findWindow(windows, tab.window);
 +    const auto *found = findWindow(windows, matchWindow(state, windows).id);
 +    if (own != nullptr && own->minimized && found != nullptr &&
@@ -514,6 +545,23 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +            found = front;
 +        }
 +    }
++    return found;
++}
++
++/// Sets the page's window, from the one that it was in and the one that match()
++/// found. Returns nothing if this message may not change what is over it.
++const BrowserWindow *StreamTracker::chooseWindow(Tab &tab,
++                                                 const BrowserWindow *own,
++                                                 const BrowserWindow *found,
++                                                 Clock::time_point now)
++{
++    const auto &state = tab.state;
++    const auto candidate = std::exchange(tab.candidate, 0);
++    const auto isExpired = std::exchange(tab.candidateExpired, false);
++    if (!state.visible)
++    {
++        return nullptr;
++    }
 +
 +    const auto *window = found != nullptr ? found : own;
 +    if (window == nullptr || window->minimized)
@@ -522,11 +570,13 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    }
 +    const auto hasTitle = titleBelongsTo(window->title, state.title);
 +    const auto isSecond = candidate == window->id && !isExpired;
++    // Without a fitting title, two messages have to ask for the chat
++    const WindowId next = isShowable(state) || hasTitle ? window->id : 0;
 +    if (window != own)
 +    {
 +        if (!isSecond && (own != nullptr || !hasTitle))
 +        {
-+            tab.candidate = window->id;
++            tab.candidate = next;
 +            return nullptr;
 +        }
 +        tab.window = window->id;
@@ -556,7 +606,7 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +    if (found != nullptr &&
 +        (!isSecond || other != nullptr || overlay->titleDeadline))
 +    {
-+        tab.candidate = window->id;
++        tab.candidate = next;
 +        return nullptr;
 +    }
 +    return found;
@@ -591,10 +641,6 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +        {
 +            tab.window = 0;
 +        }
-+        if (tab.candidate == id)
-+        {
-+            tab.candidate = 0;
-+        }
 +    }
 +    if (const auto overlay = this->find(id))
 +    {
@@ -626,7 +672,7 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +        const auto isHere =
 +            isFrom(tab, id) && (tab.window == id || tab.window == 0);
 +        if (!isHere || !isShowable(tab.state) || now - tab.heard >= SILENCE ||
-+            !titleBelongsTo(title, tab.state.title))
++            !isInFront(tab, title))
 +        {
 +            continue;
 +        }
@@ -783,10 +829,10 @@ index 0000000000000000000000000000000000000000..d9dfb80c59de0ee6303b554c501f2114
 +}  // namespace chatterino
 diff --git a/src/singletons/StreamTracker.hpp b/src/singletons/StreamTracker.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..df1ea0e15fc9e91976aece0d952affaa3930e102
+index 0000000000000000000000000000000000000000..f17b16df0a737bf57006f03d827241f26817470a
 --- /dev/null
 +++ b/src/singletons/StreamTracker.hpp
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,186 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -893,6 +939,8 @@ index 0000000000000000000000000000000000000000..df1ea0e15fc9e91976aece0d952affaa
 +    /// everything is decided: during a call, all of this can change.
 +    struct Overlay {
 +        WindowId id{};
++        /// The browser window's
++        QString title;
 +        Mode mode{};
 +        /// The page that is shown, or was last, or waits for its position
 +        QString tab;
@@ -923,6 +971,7 @@ index 0000000000000000000000000000000000000000..df1ea0e15fc9e91976aece0d952affaa
 +
 +    static bool isShowable(const StreamState &state);
 +    static bool isFrom(const Tab &tab, WindowId id);
++    static bool isInFront(const Tab &tab, const QString &title);
 +    static void hide(Overlay &overlay);
 +    static void minimize(Overlay &overlay);
 +    static void see(Overlay &overlay, const BrowserWindow &window,
@@ -934,8 +983,13 @@ index 0000000000000000000000000000000000000000..df1ea0e15fc9e91976aece0d952affaa
 +                      Clock::time_point now);
 +    bool placeAgain(Overlay &overlay, Clock::time_point now);
 +
-+    const BrowserWindow *chooseWindow(Tab &tab,
-+                                      const std::vector<BrowserWindow> &windows,
++    void seeTitle(Overlay &overlay, const BrowserWindow &window,
++                  const QString &title, Clock::time_point now);
++
++    const BrowserWindow *match(const Tab &tab,
++                               const std::vector<BrowserWindow> &windows) const;
++    const BrowserWindow *chooseWindow(Tab &tab, const BrowserWindow *own,
++                                      const BrowserWindow *found,
 +                                      Clock::time_point now);
 +
 +    OverlayPtr find(WindowId id) const;
@@ -3582,10 +3636,10 @@ index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fc
 +}
 diff --git a/tests/src/StreamTracker.cpp b/tests/src/StreamTracker.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9cbc73bc65
+index 0000000000000000000000000000000000000000..0f771cc562c35cfed97c35bca975254d91b26a3a
 --- /dev/null
 +++ b/tests/src/StreamTracker.cpp
-@@ -0,0 +1,2224 @@
+@@ -0,0 +1,2451 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -3854,7 +3908,8 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +             next = this->nextDeadline())
 +        {
 +            this->tickAt(*next);
-+            if (this->nextDeadline() <= next)
++            const auto after = this->nextDeadline();
++            if (after && *after <= *next)
 +            {
 +                ADD_FAILURE() << "tick() left a deadline that is over";
 +                return;
@@ -4070,6 +4125,9 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +
 +    // The title belongs to neither
 +    desktop.window(1).title = "?";
++    EXPECT_FALSE(desktop.send(page("B", "b")));
++    EXPECT_EQ(desktop.shown(1), "[a]");
++    desktop.tickAt(150ms);
 +    EXPECT_TRUE(desktop.send(page("B", "b")));
 +    EXPECT_EQ(desktop.shown(1), "b");
 +
@@ -4108,8 +4166,13 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +        EXPECT_EQ(desktop.shown(1), "b");
 +
 +        // The same when the title changes
-+        desktop.window(1).title = firefoxTitle("Twitch");
-+        EXPECT_TRUE(desktop.send(loading()));
++        const auto shorter = [&] {
++            auto state = loading();
++            state.title = "TwitchFan";
++            return state;
++        };
++        desktop.window(1).title = firefoxTitle("TwitchFan");
++        EXPECT_TRUE(desktop.send(shorter()));
 +        EXPECT_EQ(desktop.shown(1), "a");
 +        desktop.setTitle(1, firefoxTitle(fan.title));
 +        EXPECT_EQ(desktop.shown(1), "b");
@@ -4117,8 +4180,8 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +        // Also if that page doesn't want to be covered
 +        fan.seq = page("B", "b").seq;
 +        EXPECT_FALSE(desktop.send(hidden(fan)));
-+        EXPECT_FALSE(desktop.send(loading()));
-+        desktop.setTitle(1, firefoxTitle(fan.title));
++        EXPECT_FALSE(desktop.send(shorter()));
++        desktop.setTitle(1, fan.title);
 +        EXPECT_EQ(desktop.shown(1), "");
 +    }
 +}
@@ -4277,7 +4340,7 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +
 +    // The second one can't come before the hide
 +    desktop.goTo(8s);
-+    desktop.setTitle(1, "Something else");
++    desktop.setTitle(1, "Something new");
 +    for (int i = 0; i < 3; i++)
 +    {
 +        EXPECT_TRUE(desktop.send(page("A", "a")));
@@ -4354,6 +4417,198 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +        EXPECT_FALSE(desktop.send(page("A", "a")));
 +        desktop.runUntil(20s);
 +        EXPECT_EQ(desktop.calls(1), "show a, block, hide");
++    }
++}
++
++TEST(StreamTracker, PageInFrontWithoutAChatHidesAClosedOne)
++{
++    // A went from x to y, and was closed before its title changed. Another tab
++    // with the old title is in front.
++    const auto open = [](Desktop &desktop) {
++        auto state = page("A", "y");
++        state.title = titleOf("x");
++        EXPECT_TRUE(desktop.send(state));
++        EXPECT_EQ(desktop.shown(1), "y");
++    };
++    const auto withoutChat = [](QPoint position = LEFT) {
++        auto state = page("B", "x", position);
++        state.show = false;
++        return state;
++    };
++    {
++        // The chat is collapsed
++        Desktop desktop({firefox(1, LEFT, "x")});
++        open(desktop);
++        EXPECT_FALSE(desktop.send(withoutChat()));
++        EXPECT_EQ(desktop.calls(1), "show y, hide");
++        // It's the window's page now, so A doesn't come back
++        desktop.setTitle(1, "YouTube");
++        desktop.setTitle(1, firefoxTitle(titleOf("x")));
++        EXPECT_EQ(desktop.shown(1), "");
++        EXPECT_TRUE(desktop.send(page("B", "x")));
++    }
++    {
++        // It has no chat. Here, both have a title that others start with.
++        Desktop desktop({firefox(1, LEFT, "")});
++        desktop.window(1).title = firefoxTitle("Twitch");
++        auto loading = page("A", "y");
++        loading.title = "Twitch";
++        EXPECT_TRUE(desktop.send(loading));
++        auto home = page("B", "");
++        home.title = "Twitch";
++        EXPECT_FALSE(desktop.send(home));
++        EXPECT_EQ(desktop.shown(1), "");
++    }
++    {
++        // It isn't in front, or not certainly
++        Desktop desktop({firefox(1, LEFT, "x"), firefox(2, RIGHT, "q")});
++        open(desktop);
++        EXPECT_FALSE(desktop.send(hidden(page("B", "x"))));
++        EXPECT_FALSE(desktop.send(withoutChat(RIGHT)));
++        auto other = withoutChat(RIGHT);
++        other.title = titleOf("q");
++        EXPECT_FALSE(desktop.send(other));
++        auto shorter = withoutChat();
++        shorter.title = "x";
++        EXPECT_FALSE(desktop.send(shorter));
++        auto unfitting = withoutChat();
++        unfitting.title = titleOf("z");
++        EXPECT_FALSE(desktop.send(unfitting));
++        EXPECT_FALSE(desktop.send(unfitting));
++        EXPECT_EQ(desktop.calls(1), "show y");
++    }
++    {
++        // The title belongs to neither
++        Desktop desktop({firefox(1, LEFT, "?")});
++        EXPECT_FALSE(desktop.send(page("A", "y")));
++        EXPECT_TRUE(desktop.send(page("A", "y")));
++        EXPECT_FALSE(desktop.send(page("B", "x")));
++        EXPECT_FALSE(desktop.send(withoutChat()));
++        EXPECT_EQ(desktop.shown(1), "y");
++    }
++    {
++        // It was in another window, so it takes two messages
++        Desktop desktop({firefox(1, LEFT, "x"), firefox(2, RIGHT, "x")});
++        open(desktop);
++        EXPECT_TRUE(desktop.send(page("B", "x", RIGHT)));
++        EXPECT_FALSE(desktop.send(withoutChat()));
++        EXPECT_EQ(desktop.shown(1), "y");
++        EXPECT_EQ(desktop.shown(2), "");
++        EXPECT_FALSE(desktop.send(withoutChat()));
++        EXPECT_EQ(desktop.shown(1), "");
++    }
++    {
++        // Two windows are in the same place
++        Desktop desktop({firefox(1, LEFT, "x"), firefox(2, LEFT, "x")});
++        desktop.foreground = 1;
++        open(desktop);
++        EXPECT_FALSE(desktop.send(hidden(page("B", "x"))));
++        EXPECT_FALSE(desktop.send(notFocused(withoutChat())));
++        EXPECT_EQ(desktop.shown(1), "y");
++        EXPECT_FALSE(desktop.send(withoutChat()));
++        EXPECT_EQ(desktop.shown(1), "");
++        // Also if it's known to be the page's window
++        open(desktop);
++        EXPECT_FALSE(desktop.send(notFocused(withoutChat())));
++        EXPECT_EQ(desktop.shown(1), "y");
++    }
++}
++
++TEST(StreamTracker, MessageWithoutAChatIsntTheFirstOfTwo)
++{
++    // The page's title doesn't fit, and it only asks for the chat once
++    Desktop desktop({firefox(1, LEFT, "x")});
++    auto withoutChat = page("A", "a");
++    withoutChat.show = false;
++    EXPECT_FALSE(desktop.send(withoutChat));
++    EXPECT_FALSE(desktop.send(page("A", "a")));
++    EXPECT_TRUE(desktop.send(page("A", "a")));
++}
++
++TEST(StreamTracker, NoticesATitleChangeInTheList)
++{
++    {
++        // B is closed after its second message
++        Desktop desktop({firefox(1, LEFT, "x")});
++        EXPECT_FALSE(desktop.send(page("B", "b")));
++        desktop.window(1).title = "YouTube";
++        EXPECT_FALSE(desktop.send(page("B", "b")));
++        desktop.tracker.titleChanged(1, "YouTube", desktop.now);
++        desktop.runUntil(20s);
++        EXPECT_EQ(desktop.views[1].made, 0);
++    }
++    {
++        // Blocks with a message from anywhere. The event doesn't extend it.
++        Desktop desktop({firefox(1, LEFT, "a")});
++        EXPECT_TRUE(desktop.send(page("A", "a")));
++        desktop.window(1).title = "YouTube";
++        EXPECT_FALSE(desktop.send(hidden(page("C", "c"))));
++        EXPECT_EQ(desktop.shown(1), "[a]");
++        desktop.goTo(100ms);
++        desktop.tracker.titleChanged(1, "YouTube", desktop.now);
++        EXPECT_EQ(desktop.nextDeadline(), 150ms);
++        desktop.tickAt(150ms);
++        EXPECT_EQ(desktop.calls(1), "show a, block, hide");
++
++        // A late event doesn't block a page that has shown itself since
++        EXPECT_FALSE(desktop.send(page("A", "a")));
++        EXPECT_TRUE(desktop.send(page("A", "a")));
++        desktop.tracker.titleChanged(1, "YouTube", desktop.now);
++        EXPECT_EQ(desktop.calls(1), "show a");
++    }
++    {
++        // A known page takes over
++        Desktop desktop({firefox(1, LEFT, "b")});
++        EXPECT_TRUE(desktop.send(page("B", "b")));
++        desktop.setTitle(1, firefoxTitle(titleOf("a")));
++        EXPECT_TRUE(desktop.send(page("A", "a")));
++        desktop.window(1).title = firefoxTitle(titleOf("b"));
++        EXPECT_FALSE(desktop.send(hidden(page("A", "a"))));
++        EXPECT_EQ(desktop.shown(1), "b");
++    }
++}
++
++TEST(StreamTracker, TwitchIsNoTitleToTrust)
++{
++    const auto loading = [](QPoint position = LEFT) {
++        auto state = page("A", "a", position);
++        state.title = "Twitch";
++        return state;
++    };
++    const auto wikipedia = firefoxTitle("Twitch (service) - Wikipedia");
++    {
++        // The tab is closed while it's loading
++        Desktop desktop({firefox(1, LEFT, "")});
++        desktop.window(1).title = firefoxTitle("Twitch");
++        EXPECT_TRUE(desktop.send(loading()));
++        desktop.goTo(1s);
++        desktop.setTitle(1, wikipedia);
++        EXPECT_EQ(desktop.shown(1), "[a]");
++        desktop.runUntil(20s);
++        EXPECT_EQ(desktop.calls(1), "show a, block, hide");
++    }
++    {
++        // It was closed in the background
++        Desktop desktop({firefox(1, LEFT, "")});
++        desktop.window(1).title = firefoxTitle("Twitch");
++        EXPECT_TRUE(desktop.send(loading()));
++        desktop.setTitle(1, firefoxTitle(titleOf("b")));
++        EXPECT_TRUE(desktop.send(page("B", "b")));
++        desktop.setTitle(1, wikipedia);
++        EXPECT_EQ(desktop.shown(1), "[b]");
++        desktop.runUntil(20s);
++        EXPECT_EQ(desktop.shown(1), "");
++    }
++    {
++        // Nor does it leave its window for one with such a title
++        Desktop desktop({firefox(1, LEFT, "?"), firefox(2, RIGHT, "x")});
++        EXPECT_FALSE(desktop.send(loading()));
++        EXPECT_TRUE(desktop.send(loading()));
++        EXPECT_TRUE(desktop.send(loading(RIGHT)));
++        desktop.setTitle(2, wikipedia);
++        EXPECT_TRUE(desktop.send(loading(RIGHT)));
++        EXPECT_EQ(desktop.shown(1), "a");
++        EXPECT_EQ(desktop.shown(2), "");
 +    }
 +}
 +
@@ -4482,21 +4737,21 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +    {
 +        // The longest title fits best
 +        Desktop desktop({firefox(1, LEFT, "")});
-+        open(desktop, "TwitchFan - Twitch", "Twitch");
-+        desktop.setTitle(1, "TwitchFan - Twitch");
++        open(desktop, "Streams - Twitch", "Stream");
++        desktop.setTitle(1, "Streams - Twitch");
 +        EXPECT_EQ(desktop.calls(1), "show a");
 +    }
 +    {
 +        Desktop desktop({firefox(1, LEFT, "")});
-+        open(desktop, "Twitch", "TwitchFan - Twitch");
-+        desktop.setTitle(1, "TwitchFan - Twitch");
++        open(desktop, "Stream", "Streams - Twitch");
++        desktop.setTitle(1, "Streams - Twitch");
 +        EXPECT_EQ(desktop.calls(1), "show b");
 +    }
 +    {
 +        // Nobody knows which one it is
 +        Desktop desktop({firefox(1, LEFT, "")});
-+        open(desktop, "Twitch", "Twitch");
-+        desktop.setTitle(1, "Twitch");
++        open(desktop, "Stream", "Stream");
++        desktop.setTitle(1, "Stream");
 +        EXPECT_EQ(desktop.calls(1), "block");
 +    }
 +}
@@ -4621,11 +4876,12 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +
 +TEST(StreamTracker, TitleGivesTheWindowOnlyToANewTab)
 +{
-+    Desktop desktop({firefox(1, LEFT, "a"), firefox(2, RIGHT, "x")});
++    Desktop desktop({firefox(1, LEFT, "?"), firefox(2, RIGHT, "x")});
++    EXPECT_FALSE(desktop.send(page("B", "a")));
 +    EXPECT_TRUE(desktop.send(page("B", "a")));
++    EXPECT_FALSE(desktop.send(page("A", "a")));
 +    EXPECT_TRUE(desktop.send(page("A", "a")));
 +    // It could be an odd message
-+    desktop.window(1).title = "YouTube";
 +    desktop.send(page("A", "a", RIGHT));
 +    desktop.setTitle(2, firefoxTitle(titleOf("a")));
 +    EXPECT_EQ(desktop.shown(1), "a");
@@ -4650,13 +4906,13 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +{
 +    // The page's window is dragged over the position of 2. None has the page's
 +    // title, or a match with 2 would be ambiguous or certain.
-+    Desktop desktop({firefox(1, LEFT, "a"), firefox(2, RIGHT, "b")});
++    Desktop desktop({firefox(1, LEFT, "?"), firefox(2, RIGHT, "b")});
++    EXPECT_FALSE(desktop.send(page("A", "a")));
 +    EXPECT_TRUE(desktop.send(page("A", "a")));
 +    desktop.calls(1);
 +    const auto odd = [] {
 +        return page("A", "a", RIGHT);
 +    };
-+    desktop.window(1).title = "?";
 +
 +    EXPECT_TRUE(desktop.send(odd()));
 +    EXPECT_EQ(desktop.calls(1), "");
@@ -4675,11 +4931,11 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +
 +TEST(StreamTracker, OddMessageWithAnotherChannelBlocks)
 +{
-+    Desktop desktop({firefox(1, LEFT, "a"), firefox(2, RIGHT, "c")});
++    Desktop desktop({firefox(1, LEFT, "?"), firefox(2, RIGHT, "c")});
++    EXPECT_FALSE(desktop.send(page("A", "a")));
 +    EXPECT_TRUE(desktop.send(page("A", "a")));
 +
 +    // The page shows b now, wherever it is
-+    desktop.window(1).title = "?";
 +    EXPECT_TRUE(desktop.send(page("A", "b", RIGHT)));
 +    EXPECT_EQ(desktop.calls(1), "show a, block");
 +    // A title doesn't make it certain
@@ -4692,9 +4948,9 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +
 +TEST(StreamTracker, OddMessageDoesntKeepTheChatForLong)
 +{
-+    Desktop desktop({firefox(1, LEFT, "a"), firefox(2, RIGHT, "c")});
++    Desktop desktop({firefox(1, LEFT, "?"), firefox(2, RIGHT, "c")});
++    EXPECT_FALSE(desktop.send(page("A", "a")));
 +    EXPECT_TRUE(desktop.send(page("A", "a")));
-+    desktop.window(1).title = "?";
 +    desktop.goTo(1s);
 +    EXPECT_TRUE(desktop.send(page("A", "a", RIGHT)));
 +    EXPECT_EQ(desktop.nextDeadline(), 1500ms);
@@ -4707,9 +4963,9 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +TEST(StreamTracker, OddMessageIsNotPlacedInTheOldWindow)
 +{
 +    // In Edge, the old window would always have a position for it
-+    Desktop desktop({edge(1, LEFT, "a"), edge(2, RIGHT, "a")});
++    Desktop desktop({edge(1, LEFT, "?"), edge(2, RIGHT, "x")});
++    EXPECT_FALSE(desktop.send(inEdge(page("A", "a"))));
 +    EXPECT_TRUE(desktop.send(inEdge(page("A", "a"))));
-+    desktop.window(1).title = "YouTube";
 +    EXPECT_TRUE(desktop.send(inEdge(page("A", "a", RIGHT))));
 +    desktop.tickAt(499ms);
 +    EXPECT_EQ(desktop.shown(1), "a");
@@ -5135,6 +5391,24 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +    }
 +}
 +
++TEST(StreamTracker, MessageThatComesBeforeTheMove)
++{
++    // The page is zoomed, so the reported position is always off
++    const QPoint off(0, 60);
++    Desktop desktop({firefox(1, LEFT, "a")});
++    EXPECT_TRUE(desktop.send(page("A", "a", LEFT + off)));
++    desktop.goTo(3s);
++    desktop.window(1).rect.moveTo(0, 0);
++    desktop.window(1).frame.moveTo(0, 0);
++    EXPECT_TRUE(desktop.send(page("A", "a", off)));
++    desktop.goTo(3015ms);
++    desktop.move(1, {0, 0});
++    EXPECT_EQ(desktop.nextDeadline(), 3500ms);
++    desktop.runUntil(4s);
++    EXPECT_EQ(desktop.shown(1), "a");
++    EXPECT_FALSE(desktop.calls(1).contains("hide"));
++}
++
 +TEST(StreamTracker, ResizingKeepsTheSideOfTheChat)
 +{
 +    const auto resized = [](PlayerSide player, QRect frame) {
@@ -5218,7 +5492,7 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +    EXPECT_TRUE(desktop.send(page("A", "a", below)));
 +    EXPECT_EQ(desktop.shown(2), "a");
 +    EXPECT_EQ(desktop.views[2].placement.chat, chatAt(below));
-+    EXPECT_EQ(desktop.calls(1), "show a, hide");
++    EXPECT_EQ(desktop.calls(1), "show a, block, hide");
 +
 +    // The old window has nothing to do with it anymore
 +    desktop.setTitle(1, firefoxTitle(titleOf("a")));
@@ -5493,6 +5767,10 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +    third.channel = "b";
 +    EXPECT_TRUE(desktop.send(third));
 +    EXPECT_EQ(desktop.shown(1), "b");
++
++    // Nothing is left to do
++    desktop.runUntil(10min);
++    EXPECT_EQ(desktop.nextDeadline(), std::nullopt);
 +}
 +
 +TEST(StreamTracker, TimerIsNeverBusy)
@@ -5507,6 +5785,9 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +    desktop.setTitle(1, "YouTube");
 +    desktop.send(page("C", "c", {500, 300}));
 +    EXPECT_TRUE(desktop.send(page("B", "b", RIGHT)));
++    // The last message is from before this
++    desktop.goTo(1001ms);
++    desktop.move(2, {1, 0});
 +
 +    std::vector<Clock::duration> times;
 +    while (const auto next = desktop.nextDeadline())
@@ -5516,16 +5797,16 @@ index 0000000000000000000000000000000000000000..abf16420d24aa977a3a659319ab8fc9c
 +        desktop.tickAt(*next);
 +        const auto after = desktop.nextDeadline();
 +        ASSERT_TRUE(!after || *after > *next);
-+        if (*next == 1500ms)
++        if (*next == 1501ms)
 +        {
 +            // Shown again in its new place, and then silent
 +            EXPECT_EQ(desktop.shown(2), "");
 +            EXPECT_TRUE(
-+                desktop.send(page("B", "b", RIGHT + QPoint(30, 0))));
++                desktop.send(page("B", "b", RIGHT + QPoint(31, 0))));
 +        }
 +    }
 +    const std::vector<Clock::duration> expected{
-+        1150ms, 1500ms, 7500ms, 3min, 3min + 1s, 3min + 1500ms,
++        1150ms, 1501ms, 7501ms, 3min, 3min + 1s, 3min + 1501ms,
 +    };
 +    EXPECT_TRUE(times == expected);
 +    EXPECT_EQ(desktop.shown(1), "");
