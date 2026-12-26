@@ -385,6 +385,28 @@ class Twitch:
         self.shown()
         time.sleep(0.7)
 
+    def look_at_another_tab(self, seconds=0):
+        """Checks that leaving and coming back are reported at once. Returns
+        the message about leaving, and when it started to come back."""
+        self.run("""
+            window.times = [];
+            document.onvisibilitychange = () => times.push(Date.now() / 1000);
+            """)
+        own = self.driver.current_window_handle
+        start = time.time()
+        self.driver.switch_to.new_window("tab")
+        hidden = self.app.wait(lambda m: not m["visible"], start)
+        assert not hidden["show"]
+        time.sleep(seconds)
+        start = time.time()
+        self.driver.close()
+        self.driver.switch_to.window(own)
+        visible = self.app.wait(lambda m: m["visible"], start)
+        times = self.run("return times")
+        assert hidden["at"] - times[0] < 0.3
+        assert visible["at"] - times[1] < 0.3
+        return hidden, start
+
     def assert_stays_shown(self, start, seconds=0.8):
         time.sleep(seconds)
         assert all(m["show"] for m in self.app.since(start))
@@ -578,7 +600,7 @@ def test_events_are_noticed_without_the_timer(twitch):
     assert_reported(twitch.change(chat + ".height = '80%'"))
     twitch.run("layout.style.height = '120%'")
     time.sleep(0.5)
-    assert_reported(twitch.change("document.documentElement.scrollTop = 40"))
+    assert_reported(twitch.change("document.body.scrollTop = 40"))
     twitch.run(chat + ".transition = 'transform 0.3s'")
     time.sleep(0.5)
     start = twitch.change(chat + ".transform = 'translateX(-50px)'")
@@ -700,43 +722,25 @@ def test_repeats_after_a_move(twitch):
 
 def test_hidden_tab_is_reported_at_once(twitch):
     twitch.open_channel()
-    twitch.run("""
-        window.times = [];
-        document.addEventListener('visibilitychange',
-                                  () => times.push(Date.now() / 1000));""")
-    own = twitch.driver.current_window_handle
-
-    def switch_away():
-        start = time.time()
-        twitch.driver.switch_to.new_window("tab")
-        other = twitch.driver.current_window_handle
-        message = twitch.app.wait(lambda m: not m["visible"], start)
-        assert not message["show"]
-        return other, message
-
-    def switch_back(other):
-        before = time.time()
-        twitch.driver.close()
-        twitch.driver.switch_to.window(own)
-        return before
-
-    other, hidden = switch_away()
-    time.sleep(3)
-    start = switch_back(other)
+    hidden, start = twitch.look_at_another_tab(3)
     # Nothing more from the hidden tab
     assert [m for m in twitch.app.since(hidden["at"] + 0.001)
             if m["at"] < start] == []
-    visible = twitch.shown(start)
-    times = twitch.run("return times")
-    assert hidden["at"] - times[0] < 0.3
-    assert visible["at"] - times[1] < 0.3
+    twitch.shown(start)
 
     # It doesn't wait for the answer to another message
     twitch.app.answering.clear()
     twitch.app.wait(lambda m: m["channel"] == "xqc", twitch.navigate("/xqc"))
-    other, hidden = switch_away()
-    switch_back(other)
-    assert hidden["at"] - twitch.run("return times")[2] < 0.3
+    twitch.look_at_another_tab()
+
+
+def test_hidden_tab_needs_no_timer(twitch):
+    # Browsers slow the timers of hidden tabs down
+    twitch.has_timer = False
+    twitch.open("/forsen")
+    twitch.shown()
+    _, start = twitch.look_at_another_tab()
+    twitch.shown(start)
 
 
 def test_going_back(twitch):
