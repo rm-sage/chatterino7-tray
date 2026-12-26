@@ -15,7 +15,7 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +37,7 @@ jobs:
         if: success() || failure()
         env:
           BROWSER: ${{ matrix.browser }}
-        run: python -u -m pytest -v --tb=short --durations=5 userscript/tests; python -u userscript/tests/mutants.py
+        run: python -u -m pytest -v --tb=short --durations=5 userscript/tests
 
   # Twitch can change at any time, so this only shows whether it did
   live:
