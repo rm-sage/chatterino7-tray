@@ -1,7 +1,5 @@
 52007636296
-test_overlay --only click_brings
-test_overlay --only click_brings
-test_overlay --only other_layouts
-test_overlay --only taskbar
-test_overlay --only drag
-test_overlay --only drag
+test_overlay --only tray_and_quit
+test_overlay both --only rest
+test_overlay both --only tray_and_quit
+test_overlay both --only tray_and_quit

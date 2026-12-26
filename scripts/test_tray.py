@@ -160,9 +160,23 @@ class App:
         user32.GetWindowRect(wintypes.HWND(menu), ctypes.byref(rect))
         user32.SetCursorPos((rect.left + rect.right) // 2,
                             rect.bottom - (rect.bottom - rect.top) // 5)
+        def look(when):
+            point = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(point))
+            user32.WindowFromPoint.argtypes = [wintypes.POINT]
+            user32.WindowFromPoint.restype = ctypes.c_void_p
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            print("   ", when, "menu", menu, "now", self.menu(),
+                  (rect.left, rect.top, rect.right, rect.bottom),
+                  (point.x, point.y), "under", user32.WindowFromPoint(point),
+                  "front", user32.GetForegroundWindow())
+
         for flag in (2, 4):
             time.sleep(0.2)
+            look(flag)
             user32.mouse_event(flag, 0, 0, 0, 0)
+        time.sleep(0.3)
+        look("after")
         self.assert_exits()
 
     def assert_restored(self):
