@@ -73,7 +73,7 @@ return result;
 
 def screenshot(name):
     os.makedirs("screenshots", exist_ok=True)
-    with mss.mss() as screen:
+    with mss.MSS() as screen:
         image = screen.grab(screen.monitors[0])
         mss.tools.to_png(image.rgb, image.size,
                          output=f"screenshots/live-{name}.png")
@@ -139,6 +139,8 @@ def install_script(driver):
 
     wait_for("Violentmonkey's page for installing", confirm)
     time.sleep(3)
+    print("page for installing:", " | ".join(
+        driver.find_element("css selector", "body").text.split("\n"))[:600])
     driver.set_page_load_timeout(60)
     driver.switch_to.new_window("tab")
 
@@ -161,6 +163,13 @@ def report(app, start, seconds):
         if text != before:
             print(f"  {message['at'] - start:6.2f} s  {text}")
         before = text
+
+
+def explain_failure(driver, name):
+    screenshot(f"{name}-failed")
+    if name == "edge":
+        for entry in driver.get_log("browser")[-30:]:
+            print("  log:", entry["level"], entry["message"][:300])
 
 
 def look(driver):
@@ -199,6 +208,7 @@ def main(name, violentmonkey):
         print("version", driver.capabilities["browserVersion"])
         driver.set_window_rect(20, 20, 1600, 950)
         install_script(driver)
+        screenshot(f"{name}-installed")
 
         print("directory")
         driver.get("https://www.twitch.tv/directory/all")
@@ -240,6 +250,17 @@ def main(name, violentmonkey):
         look(driver)
         screenshot(f"{name}-third")
 
+        print("chat collapsed, and expanded again")
+        for _ in range(2):
+            start = time.time()
+            print("  button there:", driver.execute_script("""
+                const button = document.querySelector(
+                    '[data-a-target="right-column__toggle-collapse-btn"]');
+                button?.click();
+                return !!button"""))
+            report(app, start, 3)
+            look(driver)
+
         print("another tab, and back")
         own = driver.current_window_handle
         start = time.time()
@@ -267,7 +288,7 @@ def main(name, violentmonkey):
         assert third and app.wait(
             lambda m: m["show"] and m["channel"] == third.strip("/").lower())
     except BaseException:
-        screenshot(f"{name}-failed")
+        explain_failure(driver, name)
         print("problems:", app.problems, "last messages:", app.messages[-3:])
         raise
     finally:

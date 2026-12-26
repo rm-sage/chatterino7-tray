@@ -511,6 +511,8 @@ def test_waits_for_the_title(twitch):
 
 def test_missing_parts(twitch):
     twitch.open_channel()
+    # Over the outer parts
+    twitch.run("document.getElementById('above').remove()")
     parts = ["div.chat-shell", "div.channel-root__right-column", "section"]
     rects = [twitch.rect(part) for part in parts]
     assert len({json.dumps(r) for r in rects}) == 3
@@ -527,7 +529,8 @@ def test_missing_parts(twitch):
     start = twitch.change("""
         const outer = document.querySelector(arguments[0]);
         outer.className = '';
-        outer.style.cssText = 'width: 340px; height: 100%; padding: 30px 0 0';
+        outer.style.cssText = 'position: absolute; right: 0; width: 340px;'
+            + 'height: 100%; padding: 30px 0 0';
         """, parts[1])
     assert twitch.app.wait(lambda m: m["chat"] == rects[2], start)["show"]
     start = lose(parts[2], ".removeAttribute('data-test-selector')")
@@ -625,10 +628,12 @@ def test_fullscreen_and_collapsed(twitch):
         twitch.shown(twitch.change("document.exitFullscreen()"))
         time.sleep(1)
 
-    for classes in ("", "swapped"):
+    # Moved out of the window, or still there but not to be seen
+    for classes, collapsed in [("", "collapsed"), ("swapped", "collapsed"),
+                               ("", "hidden-column")]:
         twitch.layout(classes)
         time.sleep(0.5)
-        assert twitch.not_shown(twitch.layout(classes + " collapsed"))
+        assert twitch.not_shown(twitch.layout(f"{classes} {collapsed}"))
         time.sleep(0.5)
         assert not twitch.app.messages[-1]["show"]
         assert twitch.shown(twitch.layout(classes))
@@ -864,17 +869,12 @@ def test_menu_switches_to_twitch_chat(twitch):
 
 def test_nothing_of_the_page_is_changed(twitch):
     twitch.open_channel()
-    for name in ("dialog", "picker"):
+    # These leave no trace of their own when they're closed
+    for name in ("panel", "picker"):
         twitch.not_shown(twitch.toggle(name))
-        # Closed again by the attribute alone, as it was before
         twitch.shown(twitch.toggle(name))
-    twitch.run("""
-        for (const cover of document.querySelectorAll('#dialog, .over')) {
-          cover.removeAttribute('style');
-        }""")
-    assert twitch.run("""
-        return document.documentElement.outerHTML""") == twitch.run(
-            "return testing.before")
+    assert twitch.run(
+        "return document.documentElement.outerHTML === testing.before")
 
 
 def test_key_never_reaches_the_page(twitch):

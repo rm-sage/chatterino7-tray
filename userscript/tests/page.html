@@ -11,28 +11,34 @@ path. ?title=... keeps that title, as a page does that is still loading.
   html, body { margin: 0; height: 100%; overflow: hidden; }
   [hidden] { display: none !important; }
 
-  /* The chat column is on the right, or on the left, below or above */
+  /* The chat column is on the right, or on the left, below or above. As on
+     Twitch, it has no width, and the chat sticks out of it. */
   #layout { display: flex; height: 100%; background: #fff; }
   #layout.swapped { flex-direction: row-reverse; }
   #layout.portrait { flex-direction: column; }
   #layout.portrait.swapped { flex-direction: column-reverse; }
-  main { flex: 1; min-width: 0; min-height: 0; }
+  main { flex: 1; min-width: 0; min-height: 0; margin-right: 340px; }
+  .swapped > main { margin: 0 0 0 340px; }
+  .portrait > main, .collapsed > main { margin: 0; }
   .persistent-player { height: 60%; background: #223; }
   .video-player__container { height: 90%; }
   .channel-root__player { height: 80%; }
 
-  .right-column { position: relative; width: 340px; height: 100%; }
+  .right-column { position: relative; width: 0; height: 100%; }
   .portrait > .right-column { width: 100%; height: 300px; }
-  .collapsed > .right-column { width: 0; overflow: hidden; }
-  .channel-root__right-column { width: 340px; height: 100%; padding: 30px 0 0; }
-  .portrait .channel-root__right-column { width: 100%; }
+  .channel-root__right-column { position: absolute; right: 0; width: 340px; height: 100%; padding: 30px 0 0; }
+  .swapped .channel-root__right-column { left: 0; }
+  .portrait .channel-root__right-column { left: 0; width: 100%; }
+  .collapsed .channel-root__right-column { transform: translateX(340px); }
+  .collapsed.swapped .channel-root__right-column { transform: translateX(-340px); }
+  .hidden-column .channel-root__right-column { clip-path: inset(0 100% 0 0); }
   div.chat-shell { height: 100%; padding: 10px; background: #f0f; }
   section { height: 100%; background: #f0f; }
 
   #pin { position: absolute; inset: 40px 10px auto; height: 50px; background: #ddd; }
   #panel, #picker, #tab { position: absolute; inset: auto 0 0; height: 200px; background: #cdf; }
-  #below { position: absolute; inset: 0 0 auto; height: 25px; }
-  #dialog, #corner, .over { position: fixed; background: #cfc; }
+  #above { position: absolute; inset: 0 0 auto; height: 25px; }
+  #corner, .over { position: fixed; background: #cfc; }
   #corner { left: 0; top: 0; width: 60px; height: 60px; }
 </style>
 
@@ -56,16 +62,16 @@ path. ?title=... keeps that title, as a page does that is still loading.
   <div class="right-column">
     <div class="channel-root__right-column">
       <div class="chat-shell"><section data-test-selector="chat-room-component-layout">Messages</section></div>
+      <div id="above" role="dialog">A menu that isn't over the chat</div>
+      <div id="pin" hidden>Pinned message</div>
+      <div id="panel" role="dialog" hidden>Settings</div>
+      <div id="picker" data-a-target="emote-picker" hidden>Emotes</div>
+      <div id="tab" hidden><div id="community-tab-content" style="height: 100%">Viewers</div></div>
     </div>
-    <div id="below" role="dialog">A menu that isn't over the chat</div>
-    <div id="pin" hidden>Pinned message</div>
-    <div id="panel" role="dialog" hidden>Settings</div>
-    <div id="picker" data-a-target="emote-picker" hidden>Emotes</div>
-    <div id="tab" hidden><div id="community-tab-content" style="height: 100%">Viewers</div></div>
   </div>
 </div>
 
-<div id="dialog" hidden>Settings of another extension</div>
+<div id="dialog" class="over" hidden>Settings of another extension</div>
 <div id="corner" hidden>Small dialog</div>
 <div id="tooltips" hidden>
   <div class="ffz__tooltip over">Tooltip</div>
@@ -114,7 +120,7 @@ path. ?title=... keeps that title, as a page does that is still loading.
   for (const button of document.querySelectorAll('[data-toggles]')) {
     button.addEventListener('click', () => {
       const element = document.getElementById(button.dataset.toggles);
-      for (const over of [$('#dialog'), ...document.querySelectorAll('.over')]) {
+      for (const over of document.querySelectorAll(`#${element.id}.over, #${element.id} .over`)) {
         cover(over);
       }
       element.hidden = !element.hidden;

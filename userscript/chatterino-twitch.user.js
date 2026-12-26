@@ -34,7 +34,8 @@
     '.channel-root__right-column',
     'section[data-test-selector="chat-room-component-layout"]',
   ];
-  const COLUMN = ['.right-column'];
+  // It has no width of its own, the chat sticks out of it
+  const COLUMN = '.right-column';
   const PLAYER = [
     '.persistent-player',
     '.video-player__container',
@@ -398,7 +399,7 @@
     const chat = find(CHAT, isUsableChat);
     const parts = {
       chat,
-      column: find(COLUMN) ?? chat,
+      column: chat?.closest(COLUMN) ?? chat,
       player: find(PLAYER),
     };
     observe(parts);

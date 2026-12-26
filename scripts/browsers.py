@@ -65,7 +65,7 @@ def marker_rect(color=MARKER):
     """The area of a colour on the screen as (left, top, right, bottom) in
     physical pixels, or None. Rows with less than 20 pixels of it in a row
     don't count."""
-    with mss.mss() as screen:
+    with mss.MSS() as screen:
         image = screen.grab(screen.monitors[0])
         origin = screen.monitors[0]["left"], screen.monitors[0]["top"]
     run = bytes(color) * 20
