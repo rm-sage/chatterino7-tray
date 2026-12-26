@@ -343,7 +343,8 @@ Rules, each with a test. "Showable" means the message has `visible` and `show`.
 3. **Which tab:** a window shows one tab. A different showable tab takes over if the window's title belongs to it, or doesn't belong to the current tab (then rule 3a applies). If the title belongs to both, the longer page title wins ("Twitch" is also the start of "TwitchFan - Twitch").
    **3a. A title that doesn't fit:** a message whose title the window's title doesn't belong to never unblocks and never shows anything new at its first arrival, whichever tab it's from. It needs a second such message of the same tab in a row, for the same window, without a title change of that window in between and not while the 150 ms of rule 5 run. A tab that was just closed can't send that second one. A title change counts here even if nothing is shown. Also, the window must really be the tab's: the match is this window, or it's the foreground window and the tab is `focused`; `Ambiguous` or no match isn't enough. None of this affects a view that already shows this tab, unblocked.
 4. **Hiding:** a message that isn't showable hides the overlay only if it comes from the tab that is shown.
-5. **Title change:**
+   - Exception: it's `visible`, the window's title belongs to it (rule 3 decides if it belongs to the current tab too; with equal titles the new one wins), and the window is really the tab's (as in 3a). Then this page is in front but doesn't want a chat over it (chat collapsed, a menu open, no channel): it becomes the window's tab, and the view hides. Otherwise the chat of a tab that was just closed could lie over it for 6 s.
+5. **Title change:** The tracker remembers each window's title. If `handle` finds another one in the list, that counts as the title change, before the message is looked at; a `titleChanged` with a title that is known already changes nothing. A page title that is just "Twitch" (still loading, or the home page) doesn't count as belonging here, neither for the current tab nor for another: many titles start with it. In rules 3 and 4 it does count.
    - The new title belongs to the current tab's last reported title: a pending hide is cancelled, and the view is shown again if that tab's last message was showable. Otherwise nothing happens.
    - It belongs to another tab *of this window* whose last message was showable and is less than 6 s old: that one takes over at once.
    - Anything else: block, and hide 150 ms later, unless a newer showable message from the current tab arrives *whose title the window's title belongs to*. Other messages, from any tab, only update the stored state: a message sent just before the tab was closed must not unblock it. After the hide, a showable message whose title fits shows it again at once; one whose title doesn't fit goes by rule 3a.
@@ -353,7 +354,7 @@ Rules, each with a test. "Showable" means the message has `visible` and `show`.
    - Chromium: the page's place comes from the window itself, so what `chatOnScreen` gives is always used.
    - Firefox: it's used if the message's `window` fits the current rectangle within 4 physical px, or if the frame has been still for 500 ms. A frame counts as still until a change is seen (in `moved` or in the list, also while nothing is shown), and again after minimizing. So a constant offset, from zoom or a monitor with other scaling, only matters right after a move.
    - Otherwise the message couldn't be placed. If the tab is already shown in its window, the view keeps its place from rule 7 but takes the message's channel, and the reply is attached. If it isn't shown, nothing is shown yet.
-   - 500 ms after the first message that couldn't be placed, but not before the frame has been still for 500 ms: if the tab's last message is showable, came after the last change of the frame, may be shown by rules 3 to 5, and `chatOnScreen` gives a position for it, it's placed now. Otherwise the view hides.
+   - 500 ms after the first message that couldn't be placed, but not before the frame has been still for 500 ms: if the tab's last message is showable, didn't come before the last change of the frame (the same moment is fine), may be shown by rules 3 to 5, and `chatOnScreen` gives a position for it, it's placed now. Otherwise the view hides.
 9. **Minimizing** hides at once. Until it's restored, `moved` is ignored and messages only update the stored state; the first showable message afterwards places it from the current frame.
 10. `show` is only called if the placement changed, the view is blocked, or `isShown()` is false.
 
@@ -395,6 +396,11 @@ TEST(StreamTracker, LateMessageOfAClosedTab)
 // each shows nothing: another known tab's during the 150 ms; over a hidden view; 50 ms after the hide
 TEST(StreamTracker, SecondMessageWithAnotherTitleShows)   // unless the title changed in between
 TEST(StreamTracker, TabDraggedOutDoesntComeBack)          // Ambiguous, old position, after the hide
+TEST(StreamTracker, PageInFrontWithoutAChatHidesAClosedOne)
+// closed tab says y, title "x - Twitch"; the tab in front has the same title: show false, or no channel -> hidden.
+// visible false, another window, or a shorter title -> still shown
+TEST(StreamTracker, NoticesATitleChangeInTheList)         // before titleChanged(); that then does nothing
+TEST(StreamTracker, TwitchIsNoTitleToTrust)               // "Twitch" -> "Twitch (service) - Wikipedia": blocked, hidden
 TEST(StreamTracker, NoPositionMeansNotAttached)     // a tab that isn't shown yet -> false
 TEST(StreamTracker, TabDraggedToAnotherWindow)
 // first message shows nothing, second shows it there; the old window's view stays hidden
@@ -526,7 +532,7 @@ Decisions:
 - **`show`** is false when hidden, in `document.fullscreenElement`, switched off from the menu, or something is over the chat.
 - **Side of the player:** the direction in which the two rectangles are furthest apart. Without a player: right if the chat is in the left half of the page, else left.
 - **Over the chat:** 3×5 points, 8 px inside the chat. The first element from `elementsFromPoint` that isn't in `.ffz__tooltip, #seventv-tooltip-container, .tw-tooltip-wrapper, [role="tooltip"], .celebration__overlay` decides: outside the column means yes. Inside it, yes if it's in, or a visible match overlaps the chat for: `[role="dialog"], [data-a-target="emote-picker"], .ffz--emote-picker, .viewer-card, .chat-settings__popover, [data-a-target="chat-settings-balloon"], .reward-center__content, #community-tab-content`. Steps aside at once, comes back after 250 ms clear.
-- **Changes** are noticed through `ResizeObserver`, `MutationObserver` (chat column, `<title>`), `transitionend`, `scroll`, `resize`, `visibilitychange`, `pagehide`, `pageshow`, and a 200 ms timer that compares the URL, the rectangles, `screenX/Y`, `outerWidth/Height` and `mozInnerScreenX/Y`, because no event reports an address change or a moved window.
+- **Changes** are noticed through `ResizeObserver`, `MutationObserver` (chat column, `<title>`), `transitionend`, `scroll`, `resize`, `visibilitychange`, `pagehide`, `pageshow`, and a 200 ms timer that compares the URL, the rectangles, `screenX/Y`, `outerWidth/Height` and `mozInnerScreenX/Y`, because no event reports an address change or a moved window. 600 ms after the last change of the window's position or size, the message is sent once more, even if nothing else changed: the tracker needs a second message for a tab dragged into another window, and doesn't trust Firefox's position until the window has been still for 500 ms.
 - **Way back:** the overlay covers Twitch's own buttons in this stage, so the menu has **Show Twitch's chat in this tab** / **Show Chatterino in this tab**, registered with a fixed `id`, so that the new text replaces the old one. Also **Enter key**. Nothing of Twitch's is hidden in this stage.
 - **Key:** asked for with `prompt` on the first live channel, only if `GM_info.injectInto` is `content` and `window.top === window`. Accepts `port:key` after removing spaces, line breaks and quotes. On 401 it says once that the key is wrong and stops asking until the menu is used. On 409 it says which side is older.
 
@@ -542,6 +548,7 @@ def test_steps_aside_and_returns()         # dialog outside, dialog inside, emot
 def test_tooltips_are_ignored()
 def test_closed_menus_are_ignored()        # present with display:none
 def test_fullscreen_and_collapsed()
+def test_repeats_after_a_move()            # window moved: one message at once, one more 600 ms after the last change
 def test_hidden_tab_is_reported_at_once()  # within 0.3 s, visible False
 def test_going_back()
 def test_one_request_at_a_time_and_the_newest_wins()
