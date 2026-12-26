@@ -40,8 +40,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/CMakeLists.txt                      |    7 +
  tests/src/BrowserWindows.cpp              |  478 ++++
  tests/src/SplitInput.cpp                  |  369 +++
- tests/src/StreamOverlay.cpp               | 1003 +++++++++
- tests/src/StreamOverlayApplication.hpp    |  168 ++
+ tests/src/StreamOverlay.cpp               | 1001 +++++++++
+ tests/src/StreamOverlayApplication.hpp    |  170 ++
  tests/src/StreamOverlays.cpp              |  617 +++++
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
@@ -5991,18 +5991,16 @@ index 3775a2ef91010b01443dbe0afc5865ad0b96d231..a9728f2698bc95f7bf02cfce7e326800
      std::tuple<QString, QString> params = this->GetParam();
 diff --git a/tests/src/StreamOverlay.cpp b/tests/src/StreamOverlay.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..31ecc6a244189aca1e7837bff3a62b4e7a8b4bd8
+index 0000000000000000000000000000000000000000..8b378d073388df447b169324fc4c464e167459bd
 --- /dev/null
 +++ b/tests/src/StreamOverlay.cpp
-@@ -0,0 +1,1003 @@
+@@ -0,0 +1,1001 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
 +
 +#include "widgets/StreamOverlay.hpp"
 +
-+#include "controllers/commands/Command.hpp"
-+#include "controllers/hotkeys/Hotkey.hpp"
 +#include "messages/MessageBuilder.hpp"
 +#include "StreamOverlayApplication.hpp"
 +#include "Test.hpp"
@@ -7000,10 +6998,10 @@ index 0000000000000000000000000000000000000000..31ecc6a244189aca1e7837bff3a62b4e
 +}
 diff --git a/tests/src/StreamOverlayApplication.hpp b/tests/src/StreamOverlayApplication.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..194a3b734161bd8f7d8b8b110642e07423454e86
+index 0000000000000000000000000000000000000000..bbcb0f9ef204904952d1318db9a5c6a386020a56
 --- /dev/null
 +++ b/tests/src/StreamOverlayApplication.hpp
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,170 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -7011,7 +7009,9 @@ index 0000000000000000000000000000000000000000..194a3b734161bd8f7d8b8b110642e074
 +#pragma once
 +
 +#include "controllers/accounts/AccountController.hpp"
++#include "controllers/commands/Command.hpp"
 +#include "controllers/commands/CommandController.hpp"
++#include "controllers/hotkeys/Hotkey.hpp"
 +#include "controllers/hotkeys/HotkeyController.hpp"
 +#include "controllers/plugins/PluginController.hpp"
 +#include "mocks/BaseApplication.hpp"
@@ -7174,7 +7174,7 @@ index 0000000000000000000000000000000000000000..194a3b734161bd8f7d8b8b110642e074
 +}  // namespace chatterino::overlay_test
 diff --git a/tests/src/StreamOverlays.cpp b/tests/src/StreamOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a6fe8e49967edfe42daab514117f4ce3b972c9a
+index 0000000000000000000000000000000000000000..5cb2e1a2477eb9c01453283a10961ba983b920af
 --- /dev/null
 +++ b/tests/src/StreamOverlays.cpp
 @@ -0,0 +1,617 @@
@@ -7335,7 +7335,7 @@ index 0000000000000000000000000000000000000000..5a6fe8e49967edfe42daab514117f4ce
 +    };
 +}
 +
-+struct Message {
++struct PageMessage {
 +    QString tab;
 +    int seq = 1;
 +    QString channel;
@@ -7420,7 +7420,7 @@ index 0000000000000000000000000000000000000000..5a6fe8e49967edfe42daab514117f4ce
 +    }
 +
 +    /// Returns the whole reply
-+    QByteArray send(const Message &message, QString key = {}) const
++    QByteArray send(const PageMessage &message, QString key = {}) const
 +    {
 +        if (key.isEmpty())
 +        {
@@ -7448,7 +7448,7 @@ index 0000000000000000000000000000000000000000..5a6fe8e49967edfe42daab514117f4ce
 +    }
 +
 +    /// Whether the reply says that the chat is shown
-+    bool isAttached(const Message &message) const
++    bool isAttached(const PageMessage &message) const
 +    {
 +        const auto reply = this->send(message);
 +        EXPECT_TRUE(reply.startsWith("HTTP/1.1 200 ")) << reply;
@@ -7532,7 +7532,7 @@ index 0000000000000000000000000000000000000000..5a6fe8e49967edfe42daab514117f4ce
 +{
 +    this->create();
 +    const auto old = this->settings.userscriptKey.getValue();
-+    const Message message{.tab = "t1", .channel = "a"};
++    const PageMessage message{.tab = "t1", .channel = "a"};
 +    EXPECT_TRUE(this->send(message, old).startsWith("HTTP/1.1 200 "));
 +
 +    this->settings.saveSnapshot();
