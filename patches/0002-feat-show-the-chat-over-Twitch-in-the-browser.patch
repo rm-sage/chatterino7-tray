@@ -43,11 +43,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 +++++++++
  tests/src/StreamOverlayApplication.hpp    |  170 ++
- tests/src/StreamOverlays.cpp              |  790 +++++++
+ tests/src/StreamOverlays.cpp              |  810 +++++++
  tests/src/StreamState.cpp                 |  356 +++
  tests/src/StreamTracker.cpp               | 2496 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 11699 insertions(+), 7 deletions(-)
+ 42 files changed, 11719 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -7612,10 +7612,10 @@ index 0000000000000000000000000000000000000000..bbcb0f9ef204904952d1318db9a5c6a3
 +}  // namespace chatterino::overlay_test
 diff --git a/tests/src/StreamOverlays.cpp b/tests/src/StreamOverlays.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..df10ff9596e75c2180028591c0334e359921ccfe
+index 0000000000000000000000000000000000000000..76edfc837e3207aa6fa61e9f6ea2e3989eb75f6f
 --- /dev/null
 +++ b/tests/src/StreamOverlays.cpp
-@@ -0,0 +1,790 @@
+@@ -0,0 +1,810 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -7635,11 +7635,11 @@ index 0000000000000000000000000000000000000000..df10ff9596e75c2180028591c0334e35
 +#include <QJsonDocument>
 +#include <QJsonObject>
 +#include <QMessageBox>
++#include <QMouseEvent>
 +#include <QPointer>
 +#include <QStringList>
 +#include <QTcpServer>
 +#include <QTcpSocket>
-+#include <QTest>
 +#include <QThread>
 +#include <QTimer>
 +#include <QWidget>
@@ -7651,6 +7651,16 @@ index 0000000000000000000000000000000000000000..df10ff9596e75c2180028591c0334e35
 +#include <optional>
 +#include <utility>
 +#include <vector>
++
++/// As in Qt Test. Only from such events, Qt learns which buttons are pressed.
++class QSpontaneKeyEvent
++{
++public:
++    static void setSpontaneous(QEvent &event)
++    {
++        event.setSpontaneous();
++    }
++};
 +
 +using namespace chatterino;
 +using namespace chatterino::overlay_test;
@@ -7726,6 +7736,16 @@ index 0000000000000000000000000000000000000000..df10ff9596e75c2180028591c0334e35
 +            return false;
 +        },
 +        duration);
++}
++
++void sendLeftButton(QWidget &widget, QEvent::Type type)
++{
++    const auto buttons = type == QEvent::MouseButtonPress ? Qt::LeftButton
++                                                          : Qt::NoButton;
++    QMouseEvent event(type, {1, 1}, widget.mapToGlobal(QPointF(1, 1)),
++                      Qt::LeftButton, buttons, Qt::NoModifier);
++    QSpontaneKeyEvent::setSpontaneous(event);
++    qApp->notify(&widget, &event);
 +}
 +
 +/// Different ports that nobody uses
@@ -8394,13 +8414,13 @@ index 0000000000000000000000000000000000000000..df10ff9596e75c2180028591c0334e35
 +    // Something could be dragged out of the overlay
 +    QWidget other;
 +    other.show();
-+    QTest::mousePress(&other, Qt::LeftButton);
++    sendLeftButton(other, QEvent::MouseButtonPress);
 +    ASSERT_EQ(Qt::LeftButton, QGuiApplication::mouseButtons());
 +    StreamOverlays::quit(std::move(this->overlays));
 +    ASSERT_FALSE(old.isNull());
 +    this->expectDead(*old);
 +    EXPECT_FALSE(overlay.isNull());
-+    QTest::mouseRelease(&other, Qt::LeftButton);
++    sendLeftButton(other, QEvent::MouseButtonRelease);
 +    ASSERT_EQ(Qt::NoButton, QGuiApplication::mouseButtons());
 +
 +    delete old.data();
