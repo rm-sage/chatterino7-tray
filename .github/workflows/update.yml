@@ -184,6 +184,23 @@ jobs:
         timeout-minutes: 5
         run: python -u build/fork/scripts/test_tray.py build/Chatterino2
 
+      - name: Test the overlay
+        id: overlay
+        timeout-minutes: 45
+        run: |
+          pip install --require-hashes --only-binary :all: -r build/fork/scripts/requirements.txt
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python -u build/fork/scripts/test_overlay.py build/Chatterino2
+          $failed = $LASTEXITCODE
+          python -u build/fork/scripts/test_overlay.py build/Chatterino2 --scale 150
+          exit $failed + $LASTEXITCODE
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && steps.overlay.outcome != 'skipped'
+        with:
+          name: overlay-screenshots
+          path: screenshots
+
       - name: Build installer
         shell: pwsh
         working-directory: build

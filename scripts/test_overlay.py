@@ -451,9 +451,10 @@ def test_drag(stage):
                     for _, (window, chat) in watcher.log)
     wrong = watcher.spans(lambda value: not near(
         [b - a for a, b in zip(*value)], offset))
+    longest = max(wrong, default=0)
     print(f"  {len(places)} places; behind by {errors[len(errors) // 2]} px "
           f"(median), {errors[-1]} px (most), for up to "
-          f"{max(wrong, default=0) * 1000:.0f} ms; CPU time {used:.2f} s")
+          f"{longest * 1000:.0f} ms; CPU time {used:.2f} s")
     assert stage.overlay("alpha") == overlay
     stage.assert_covers(page, "after dragging")
 
@@ -684,6 +685,9 @@ def main():
     tests = TESTS if options.scale == 100 else SCALED_TESTS
     if options.scale != 100:
         desktop.set_scale(options.scale)
+        for browser in ("firefox", "edge"):
+            if options.browser in (None, browser):
+                browsers.check(getattr(browsers, browser), options.scale / 100)
     results = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         directory = Path(temp) / "app"
