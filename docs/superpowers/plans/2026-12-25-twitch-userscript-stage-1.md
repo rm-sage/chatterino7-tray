@@ -328,7 +328,7 @@ public:
 
     bool handle(const StreamState &state, Clock::time_point now);  // = attached
     void titleChanged(WindowId id, const QString &title, Clock::time_point now);
-    void moved(const BrowserWindow &window);
+    void moved(const BrowserWindow &window, Clock::time_point now);
     void minimized(WindowId id);
     void closed(WindowId id);
     void tick(Clock::time_point now);
@@ -340,15 +340,20 @@ public:
 Rules, each with a test. "Showable" means the message has `visible` and `show`.
 1. **Order:** a `seq` not above the tab's last one changes nothing, and returns whether that tab is shown now.
 2. **Which window:** a tab without one gets a `Position` or `Title` match; otherwise the foreground window, if `focused` and it's in the list; otherwise nothing. If it's a `Position` match and the window's title doesn't belong to the tab, that first message shows nothing: it's shown at the second such message in a row, or at once when the window's title changes to one that belongs to it. A tab with one keeps it until a different window matches in two messages in a row. The first of those neither shows nor moves anything (hiding still works). When the tab changes window, the old window's view is hidden at once if it still shows that tab.
-3. **Which tab:** a window shows one tab. A different showable tab takes over if the window's title belongs to it, or doesn't belong to the current tab.
+3. **Which tab:** a window shows one tab. A different showable tab takes over if the window's title belongs to it, or doesn't belong to the current tab (then rule 3a applies). If the title belongs to both, the longer page title wins ("Twitch" is also the start of "TwitchFan - Twitch").
+   **3a. A title that doesn't fit:** a message whose title the window's title doesn't belong to never unblocks and never shows anything new at its first arrival, whichever tab it's from. It needs a second such message of the same tab in a row, for the same window, without a title change of that window in between and not while the 150 ms of rule 5 run. A tab that was just closed can't send that second one. A title change counts here even if nothing is shown. Also, the window must really be the tab's: the match is this window, or it's the foreground window and the tab is `focused`; `Ambiguous` or no match isn't enough. None of this affects a view that already shows this tab, unblocked.
 4. **Hiding:** a message that isn't showable hides the overlay only if it comes from the tab that is shown.
 5. **Title change:**
    - The new title belongs to the current tab's last reported title: a pending hide is cancelled, and the view is shown again if that tab's last message was showable. Otherwise nothing happens.
    - It belongs to another tab *of this window* whose last message was showable and is less than 6 s old: that one takes over at once.
-   - Anything else: block, and hide 150 ms later, unless a newer showable message from the current tab arrives *whose title the window's title belongs to*. Its other messages only update the stored state: a message sent just before the tab was closed must not unblock it. After the hide, a showable message that matches this window by rule 2 shows it again, whatever its title.
+   - Anything else: block, and hide 150 ms later, unless a newer showable message from the current tab arrives *whose title the window's title belongs to*. Other messages, from any tab, only update the stored state: a message sent just before the tab was closed must not unblock it. After the hide, a showable message whose title fits shows it again at once; one whose title doesn't fit goes by rule 3a.
 6. **Silence:** hidden 6 s after the last message of the tab.
-7. **Moving:** the overlay moves by the same amount as the browser window's frame, without waiting for the page.
-8. **Old positions:** during a drag or resize, the page's numbers lag behind. If the tab is already shown in its window, and `chatOnScreen` gives nothing or the message's `window` doesn't match the window's current position, the view keeps its place from rule 7 but takes the message's channel, and the reply is attached. It hides if no message could be placed for 500 ms.
+7. **Moving:** the overlay moves with the browser window's frame, without waiting for the page. If the frame's size changed, it keeps its distance to the frame's side that's away from the player (right side for `PlayerSide::Left`, left side otherwise), and to the top.
+8. **Old positions:** during a drag or resize, the page's numbers lag behind.
+   - Chromium: the page's place comes from the window itself, so what `chatOnScreen` gives is always used.
+   - Firefox: it's used if the message's `window` fits the current rectangle within 4 physical px, or if the frame has been still for 500 ms. A frame counts as still until a change is seen (in `moved` or in the list, also while nothing is shown), and again after minimizing. So a constant offset, from zoom or a monitor with other scaling, only matters right after a move.
+   - Otherwise the message couldn't be placed. If the tab is already shown in its window, the view keeps its place from rule 7 but takes the message's channel, and the reply is attached. If it isn't shown, nothing is shown yet.
+   - 500 ms after the first message that couldn't be placed, but not before the frame has been still for 500 ms: if the tab's last message is showable, came after the last change of the frame, may be shown by rules 3 to 5, and `chatOnScreen` gives a position for it, it's placed now. Otherwise the view hides.
 9. **Minimizing** hides at once. Until it's restored, `moved` is ignored and messages only update the stored state; the first showable message afterwards places it from the current frame.
 10. `show` is only called if the placement changed, the view is blocked, or `isShown()` is false.
 
@@ -381,6 +386,15 @@ TEST(StreamTracker, FollowsTheBrowser)              // frame +30,+40 -> chat +30
 TEST(StreamTracker, StalePositionDuringADrag)
 // frame +30, old position in the message -> not hidden, not moved back; a new channel switches
 TEST(StreamTracker, NoPositionForHalfASecondHides)
+TEST(StreamTracker, LongDragNeverHides)
+// 3 s, a move every 16 ms, a message 40 ms late every 200 ms, tick at nextDeadline(); Firefox and Chromium
+TEST(StreamTracker, OneMessageAfterMaximizingIsEnough)
+// other scaling, never a Position match: placed at once (Chromium) or 500 ms later (Firefox), no hide
+TEST(StreamTracker, ResizingKeepsTheSideOfTheChat)
+TEST(StreamTracker, LateMessageOfAClosedTab)
+// each shows nothing: another known tab's during the 150 ms; over a hidden view; 50 ms after the hide
+TEST(StreamTracker, SecondMessageWithAnotherTitleShows)   // unless the title changed in between
+TEST(StreamTracker, TabDraggedOutDoesntComeBack)          // Ambiguous, old position, after the hide
 TEST(StreamTracker, NoPositionMeansNotAttached)     // a tab that isn't shown yet -> false
 TEST(StreamTracker, TabDraggedToAnotherWindow)
 // first message shows nothing, second shows it there; the old window's view stays hidden
