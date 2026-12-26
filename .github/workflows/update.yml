@@ -46,7 +46,7 @@ jobs:
 
   build:
     needs: prepare
-    if: false
+    if: needs.prepare.outputs.needs_build == 'true' || inputs.force
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -292,15 +292,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $lib = Get-ChildItem "$(clang --print-resource-dir)" -Recurse -Filter 'clang_rt.asan_dynamic*'
-          $lib | ForEach-Object { $_.FullName }
-          New-Item -ItemType Directory -Force C:/asan | Out-Null
-          $lib | Copy-Item -Destination C:/asan
-          $lib | Where-Object Extension -eq '.dll' | Copy-Item -Destination bin
-          $env:PATH = "C:/asan;$env:PATH"
-          $env:ASAN_OPTIONS = "detect_container_overflow=0:alloc_dealloc_mismatch=0:halt_on_error=0"
-          $imp = (Get-ChildItem C:/asan -Filter 'clang_rt.asan_dynamic*.lib' | Where-Object Name -match 'dynamic(-x86_64)?\.lib$')[0].Name
-          $thunk = (Get-ChildItem C:/asan -Filter '*runtime_thunk*.lib' | Where-Object Name -notmatch 'i386')[0].Name
           # CXX_FLAGS: upstream raises /Ob1 to /Ob2 for src/ only, and then the
           # tests can't use its precompiled header
           cmake `
@@ -311,8 +302,7 @@ jobs:
               -DCMAKE_RC_COMPILER=llvm-rc `
               -DCMAKE_LINKER_TYPE=LLD `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
-              "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Zi /O2 /Ob2 /DNDEBUG -fsanitize=address /D_DISABLE_VECTOR_ANNOTATION /D_DISABLE_STRING_ANNOTATION /D_DISABLE_OPTIONAL_ANNOTATION /D_DISABLE_STL_ANNOTATION" `
-              "-DCMAKE_EXE_LINKER_FLAGS=/LIBPATH:C:/asan $imp /WHOLEARCHIVE:$thunk" `
+              "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Zi /O2 /Ob2 /DNDEBUG" `
               -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
               -DUSE_PRECOMPILED_HEADERS=ON `
               -DBUILD_TESTS=On `
@@ -330,7 +320,6 @@ jobs:
         timeout-minutes: 35
         env:
           QT_QPA_PLATFORM: minimal
-          ASAN_OPTIONS: detect_container_overflow=0:alloc_dealloc_mismatch=0:halt_on_error=0
         run: |
           filter='StreamState*:BrowserWindows*:UserscriptServer*:StreamTracker*:StreamOverlay*:SplitInput*:Updates.*'
           IFS=: read -ra patterns <<< "$filter"
