@@ -742,7 +742,7 @@ def test_hidden_tab_needs_no_timer(twitch):
     _, start = twitch.look_at_another_tab()
     twitch.shown(start)
 
-    # In Edge, something else gives it away as well, so here is the event alone
+    # Other events can give it away as well in Edge, so here is this one alone
     time.sleep(0.7)
     hide = """
         Object.defineProperty(document, 'visibilityState',
