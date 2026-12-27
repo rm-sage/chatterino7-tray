@@ -26,7 +26,8 @@ ON = {"misc": {"userscript": {
     "enabled": True, "port": PORT, "key": KEY}}}
 # The names in the stand-in's messages
 NAME_COLOR = (0, 255, 0)
-# With "stays", nobody can change its place in the order after a click on it
+# With "stays", nobody can change its place in the order after a click on it.
+# With "belongs-to", it's like a window that another program opened itself.
 OTHER_WINDOW = """
 import ctypes, sys, tkinter
 from ctypes import wintypes
@@ -46,7 +47,8 @@ class WindowPos(ctypes.Structure):
 Procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
                                wintypes.WPARAM, wintypes.LPARAM)
 user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, Procedure]
+user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int,
+                                     ctypes.c_void_p]
 user32.CallWindowProcW.restype = ctypes.c_ssize_t
 user32.CallWindowProcW.argtypes = [ctypes.c_ssize_t, wintypes.HWND,
                                    wintypes.UINT, wintypes.WPARAM,
@@ -61,12 +63,17 @@ def procedure(hwnd, message, first, second):
 def stay():
     global original
     original = user32.SetWindowLongPtrW(
-        int(window.wm_frame(), 16), -4, procedure)
+        int(window.wm_frame(), 16), -4,  # GWLP_WNDPROC
+        ctypes.cast(procedure, ctypes.c_void_p))
     window.title('Another window that stays')
 
 original = 0
 if 'stays' in sys.argv:
     window.bind('<ButtonRelease-1>', lambda _: window.after(200, stay))
+if 'belongs-to' in sys.argv:
+    window.update()
+    user32.SetWindowLongPtrW(
+        int(window.wm_frame(), 16), -8, int(sys.argv[-1]))  # GWLP_HWNDPARENT
 window.mainloop()
 """
 

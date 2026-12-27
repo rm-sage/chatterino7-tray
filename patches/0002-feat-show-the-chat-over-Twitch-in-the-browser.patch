@@ -11,13 +11,13 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/singletons/Settings.hpp               |    8 +
  src/singletons/StreamOverlays.cpp         |  571 +++++
  src/singletons/StreamOverlays.hpp         |  122 +
- src/singletons/StreamTracker.cpp          |  749 ++++++
- src/singletons/StreamTracker.hpp          |  186 ++
+ src/singletons/StreamTracker.cpp          |  771 ++++++
+ src/singletons/StreamTracker.hpp          |  194 ++
  src/singletons/UserscriptServer.cpp       |  367 +++
  src/singletons/UserscriptServer.hpp       |   64 +
  src/singletons/WindowManager.cpp          |    2 +-
- src/util/BrowserMonitor.cpp               |  571 +++++
- src/util/BrowserMonitor.hpp               |  103 +
+ src/util/BrowserMonitor.cpp               |  533 +++++
+ src/util/BrowserMonitor.hpp               |   99 +
  src/util/BrowserWindows.cpp               |  241 ++
  src/util/BrowserWindows.hpp               |   83 +
  src/util/StreamState.cpp                  |  220 ++
@@ -38,16 +38,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/widgets/splits/SplitInput.cpp         |   51 +-
  src/widgets/splits/SplitInput.hpp         |   17 +
  tests/CMakeLists.txt                      |    8 +
- tests/src/BrowserMonitor.cpp              |  329 +++
+ tests/src/BrowserMonitor.cpp              |  272 +++
  tests/src/BrowserWindows.cpp              |  495 ++++
  tests/src/SplitInput.cpp                  |  369 +++
  tests/src/StreamOverlay.cpp               | 1001 ++++++++
  tests/src/StreamOverlayApplication.hpp    |  170 ++
  tests/src/StreamOverlays.cpp              |  810 +++++++
  tests/src/StreamState.cpp                 |  356 +++
- tests/src/StreamTracker.cpp               | 2543 +++++++++++++++++++++
+ tests/src/StreamTracker.cpp               | 2587 +++++++++++++++++++++
  tests/src/UserscriptServer.cpp            | 1084 +++++++++
- 42 files changed, 12064 insertions(+), 7 deletions(-)
+ 42 files changed, 12039 insertions(+), 7 deletions(-)
  create mode 100644 src/singletons/StreamOverlays.cpp
  create mode 100644 src/singletons/StreamOverlays.hpp
  create mode 100644 src/singletons/StreamTracker.cpp
@@ -915,10 +915,10 @@ index 0000000000000000000000000000000000000000..cf86983821d7ae41806948c2c9963905
 +}  // namespace chatterino
 diff --git a/src/singletons/StreamTracker.cpp b/src/singletons/StreamTracker.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..31ed3ede26f4647e5da3767d76f36288636c1001
+index 0000000000000000000000000000000000000000..63db59e1efee9c59db3466d1ff4845c8f804780d
 --- /dev/null
 +++ b/src/singletons/StreamTracker.cpp
-@@ -0,0 +1,749 @@
+@@ -0,0 +1,771 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -1267,6 +1267,14 @@ index 0000000000000000000000000000000000000000..31ed3ede26f4647e5da3767d76f36288
 +    }
 +}
 +
++/// Whether the page's last message is from a time when the window didn't move
++bool StreamTracker::isStill(const Overlay &overlay, const Tab &tab,
++                            Clock::time_point now)
++{
++    return !overlay.movedAt || (now - *overlay.movedAt >= POSITION_LAG &&
++                                tab.heard >= *overlay.movedAt);
++}
++
 +/// Where the page's chat is, or nothing if the last message doesn't tell that
 +/// or could be out of date
 +std::optional<QRect> StreamTracker::findChat(const Overlay &overlay,
@@ -1277,15 +1285,23 @@ index 0000000000000000000000000000000000000000..31ed3ede26f4647e5da3767d76f36288
 +    // In Chromium, the page's place comes from the window itself. Firefox's
 +    // numbers can always be off by some pixels, so they are only refused if the
 +    // window moved recently.
-+    const auto isStill = !overlay.movedAt ||
-+                         (now - *overlay.movedAt >= POSITION_LAG &&
-+                          tab.heard >= *overlay.movedAt);
-+    if (window.browser == BrowserKind::Firefox && !isStill &&
-+        !isUpToDate(tab.state, window))
++    if (window.browser != BrowserKind::Firefox || isStill(overlay, tab, now))
++    {
++        return chatOnScreen(tab.state, window);
++    }
++    if (!isUpToDate(tab.state, window))
 +    {
 +        return std::nullopt;
 +    }
-+    return chatOnScreen(tab.state, window);
++    // Even then, the page's place can be older than the window's. But in the
++    // window, it's the same as before.
++    auto state = tab.state;
++    if (overlay.stillPage && overlay.stillPage->second == window.rect.size())
++    {
++        state.pageScreen =
++            (window.rect.topLeft() + overlay.stillPage->first) / state.dpr;
++    }
++    return chatOnScreen(state, window);
 +}
 +
 +/// Shows the page's last message in the window. If the position isn't known,
@@ -1310,6 +1326,12 @@ index 0000000000000000000000000000000000000000..31ed3ede26f4647e5da3767d76f36288
 +            .browserFrame = window.frame,
 +        };
 +        overlay.positionDeadline.reset();
++        if (state.pageScreen && isStill(overlay, tab, now))
++        {
++            overlay.stillPage.emplace(
++                *state.pageScreen * state.dpr - window.rect.topLeft(),
++                window.rect.size());
++        }
 +    }
 +    else
 +    {
@@ -1670,10 +1692,10 @@ index 0000000000000000000000000000000000000000..31ed3ede26f4647e5da3767d76f36288
 +}  // namespace chatterino
 diff --git a/src/singletons/StreamTracker.hpp b/src/singletons/StreamTracker.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f17b16df0a737bf57006f03d827241f26817470a
+index 0000000000000000000000000000000000000000..2c89c1ecbe729354153cde6bedde893ea233ed03
 --- /dev/null
 +++ b/src/singletons/StreamTracker.hpp
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,194 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -1683,8 +1705,10 @@ index 0000000000000000000000000000000000000000..f17b16df0a737bf57006f03d827241f2
 +#include "util/BrowserWindows.hpp"
 +#include "util/StreamState.hpp"
 +
++#include <QPointF>
 +#include <QRect>
 +#include <QRectF>
++#include <QSize>
 +#include <QString>
 +#include <QStringList>
 +
@@ -1694,6 +1718,7 @@ index 0000000000000000000000000000000000000000..f17b16df0a737bf57006f03d827241f2
 +#include <map>
 +#include <memory>
 +#include <optional>
++#include <utility>
 +#include <vector>
 +
 +namespace chatterino {
@@ -1795,6 +1820,9 @@ index 0000000000000000000000000000000000000000..f17b16df0a737bf57006f03d827241f2
 +        QRect frame;
 +        /// The last time that a change of the frame was seen
 +        std::optional<Clock::time_point> movedAt;
++        /// Firefox: where its page was in the window when that was still, and
++        /// the size of the window, in physical pixels
++        std::optional<std::pair<QPointF, QSize>> stillPage;
 +        bool closed = false;
 +
 +        std::unique_ptr<OverlayView> view;
@@ -1817,6 +1845,8 @@ index 0000000000000000000000000000000000000000..f17b16df0a737bf57006f03d827241f2
 +    static void minimize(Overlay &overlay);
 +    static void see(Overlay &overlay, const BrowserWindow &window,
 +                    Clock::time_point now);
++    static bool isStill(const Overlay &overlay, const Tab &tab,
++                        Clock::time_point now);
 +    static std::optional<QRect> findChat(const Overlay &overlay, const Tab &tab,
 +                                         const BrowserWindow &window,
 +                                         Clock::time_point now);
@@ -2318,10 +2348,10 @@ index 297fafd8b203022df657562f68dfeaae15c418fa..9e6df267eaba537c5b6980477838c77e
  
 diff --git a/src/util/BrowserMonitor.cpp b/src/util/BrowserMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc99af2778c
+index 0000000000000000000000000000000000000000..1ad5aba909a73e9827750822e3d97825d6269cb6
 --- /dev/null
 +++ b/src/util/BrowserMonitor.cpp
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,533 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -2332,7 +2362,6 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +
 +#include <algorithm>
 +#include <array>
-+#include <chrono>
 +#include <optional>
 +#include <utility>
 +
@@ -2351,11 +2380,6 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +#ifdef USEWINSDK
 +
 +namespace {
-+
-+using namespace std::chrono_literals;
-+
-+/// About twice per picture of the screen
-+constexpr auto DRAG_INTERVAL = 8ms;
 +
 +HWND toHandle(WindowId id)
 +{
@@ -2537,14 +2561,6 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +    return true;
 +}
 +
-+/// Whether the user is moving or resizing it. False if the window is gone.
-+bool isDragged(HWND hwnd)
-+{
-+    GUITHREADINFO info{.cbSize = sizeof(info)};
-+    return GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, nullptr), &info) &&
-+           (info.flags & GUI_INMOVESIZE) != 0 && info.hwndMoveSize == hwnd;
-+}
-+
 +bool hasNewTitle(const BrowserWindow &window, const BrowserWindow &old)
 +{
 +    return window.title != old.title;
@@ -2567,7 +2583,6 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +    {
 +        Hooks::monitor = monitor;
 +        this->add(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
-+        this->add(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND);
 +        this->add(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND);
 +        // Also EVENT_OBJECT_SHOW and EVENT_OBJECT_HIDE
 +        this->add(EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER);
@@ -2645,11 +2660,6 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +    this->goneTimer_.setSingleShot(true);
 +    QObject::connect(&this->goneTimer_, &QTimer::timeout, [this] {
 +        this->reportGone();
-+    });
-+    this->dragTimer_.setTimerType(Qt::PreciseTimer);
-+    this->dragTimer_.setInterval(DRAG_INTERVAL);
-+    QObject::connect(&this->dragTimer_, &QTimer::timeout, [this] {
-+        this->followDrag();
 +    });
 +}
 +
@@ -2779,7 +2789,6 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +{
 +    this->hooks_.reset();
 +    this->goneTimer_.stop();
-+    this->dragTimer_.stop();
 +}
 +
 +void BrowserMonitor::handleEvent(uint32_t event, WindowId id)
@@ -2804,24 +2813,7 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +        this->events_.minimized(id);
 +        return;
 +    }
-+    if (event == EVENT_SYSTEM_MOVESIZESTART)
-+    {
-+        // Windows only tells that the window moved once its program is done
-+        // with that, which can take long in Firefox
-+        this->dragged_ = id;
-+        this->dragTimer_.start();
-+    }
 +    this->check(id);
-+}
-+
-+void BrowserMonitor::followDrag()
-+{
-+    // Not with EVENT_SYSTEM_MOVESIZEEND, which may never come
-+    if (!isDragged(toHandle(this->dragged_)))
-+    {
-+        this->dragTimer_.stop();
-+    }
-+    this->check(this->dragged_);
 +}
 +
 +BrowserMonitor::Entry *BrowserMonitor::refresh(WindowId id)
@@ -2895,10 +2887,10 @@ index 0000000000000000000000000000000000000000..94804886db27ba39ca04ef4525a03bc9
 +}  // namespace chatterino
 diff --git a/src/util/BrowserMonitor.hpp b/src/util/BrowserMonitor.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b625a207e87d374a35b10414227b8605e4148986
+index 0000000000000000000000000000000000000000..e04d53f0186acaaeb1310c74041d1467a87409b9
 --- /dev/null
 +++ b/src/util/BrowserMonitor.hpp
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,99 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -2988,16 +2980,12 @@ index 0000000000000000000000000000000000000000..b625a207e87d374a35b10414227b8605
 +    /// Null if the window isn't known or was closed
 +    Entry *refresh(WindowId id);
 +    void reportGone();
-+    /// While the user moves or resizes a window
-+    void followDrag();
 +
 +    Events events_;
 +    std::map<WindowId, Entry> entries_;
 +    /// The programs that windows belong to, since that takes long to find out
 +    std::map<WindowId, Program> programs_;
 +    QTimer goneTimer_;
-+    WindowId dragged_{};
-+    QTimer dragTimer_;
 +    std::unique_ptr<Hooks> hooks_;
 +};
 +
@@ -5460,10 +5448,10 @@ index f6617429beba3eb428d650949479343c03b3c8bc..062dac3ebe4c49aada507ccf9dd9ee45
      ${CMAKE_CURRENT_LIST_DIR}/src/Image.cpp
 diff --git a/tests/src/BrowserMonitor.cpp b/tests/src/BrowserMonitor.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..606f6d487ff1a82b3546e065c5c5cc2a63cbf153
+index 0000000000000000000000000000000000000000..6b40a888ce3c9592deb8083868d332974ec4326a
 --- /dev/null
 +++ b/tests/src/BrowserMonitor.cpp
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,272 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -5550,39 +5538,6 @@ index 0000000000000000000000000000000000000000..606f6d487ff1a82b3546e065c5c5cc2a
 +                 flags | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 +}
 +
-+/// A window of another program, null if that fails. If this test crashes, the
-+/// window stays. It has the process in its title, so that the next attempt
-+/// doesn't take it for its own, and closes itself after 2 minutes.
-+HWND openWindow(QProcess &process, const QString &setup = {})
-+{
-+    process.start("powershell.exe",
-+                  {"-NoProfile", "-NonInteractive", "-Command",
-+                   "Add-Type -AssemblyName System.Windows.Forms;"
-+                   "$form = New-Object System.Windows.Forms.Form;"
-+                   "$form.Text = 'BrowserMonitorTest ' + $PID;"
-+                   "$timer = New-Object System.Windows.Forms.Timer;"
-+                   "$timer.Interval = 120000;"
-+                   "$timer.add_Tick({ $form.Close() });"
-+                   "$timer.Start();" +
-+                       setup +
-+                       "[System.Windows.Forms.Application]::Run($form)"});
-+    if (!process.waitForStarted())
-+    {
-+        return nullptr;
-+    }
-+    const auto title =
-+        QString("BrowserMonitorTest %1").arg(process.processId());
-+    HWND hwnd = nullptr;
-+    const auto isOpen = pumpUntil(
-+        [&] {
-+            hwnd = FindWindowW(nullptr,
-+                               reinterpret_cast<LPCWSTR>(title.utf16()));
-+            return hwnd != nullptr && IsWindowVisible(hwnd);
-+        },
-+        60s);
-+    return isOpen ? hwnd : nullptr;
-+}
-+
 +}  // namespace
 +
 +/// The unit tests have no native windows, but this only needs one of another
@@ -5621,11 +5576,31 @@ index 0000000000000000000000000000000000000000..606f6d487ff1a82b3546e065c5c5cc2a
 +            },
 +    });
 +
++    // If this test crashes, the window stays. It has the process in its title,
++    // so that the next attempt doesn't take it for its own, and closes itself
++    // after 2 minutes.
 +    QProcess process;
-+    auto *hwnd = openWindow(process);
-+    ASSERT_NE(nullptr, hwnd);
++    process.start("powershell.exe",
++                  {"-NoProfile", "-NonInteractive", "-Command",
++                   "Add-Type -AssemblyName System.Windows.Forms;"
++                   "$form = New-Object System.Windows.Forms.Form;"
++                   "$form.Text = 'BrowserMonitorTest ' + $PID;"
++                   "$timer = New-Object System.Windows.Forms.Timer;"
++                   "$timer.Interval = 120000;"
++                   "$timer.add_Tick({ $form.Close() });"
++                   "$timer.Start();"
++                   "[System.Windows.Forms.Application]::Run($form)"});
++    ASSERT_TRUE(process.waitForStarted());
 +    const auto title =
 +        QString("BrowserMonitorTest %1").arg(process.processId());
++    HWND hwnd = nullptr;
++    ASSERT_TRUE(pumpUntil(
++        [&] {
++            hwnd = FindWindowW(nullptr,
++                               reinterpret_cast<LPCWSTR>(title.utf16()));
++            return hwnd != nullptr && IsWindowVisible(hwnd);
++        },
++        60s));
 +    const auto id = reinterpret_cast<WindowId>(hwnd);
 +    const auto find = [&]() -> std::optional<BrowserWindow> {
 +        const auto windows = monitor.windows();
@@ -5746,50 +5721,6 @@ index 0000000000000000000000000000000000000000..606f6d487ff1a82b3546e065c5c5cc2a
 +    EXPECT_TRUE(pumpUntil([&] {
 +        return process.state() == QProcess::NotRunning;
 +    }));
-+}
-+
-+/// Windows tells about a move only when the window is done with it. That's too
-+/// late while the user drags it.
-+TEST(BrowserMonitorTest, FollowsASlowWindowDuringADrag)
-+{
-+    mock::BaseApplication app;
-+    app.settings.attachExtensionToAnyProcess.setValue(true);
-+    std::optional<BrowserWindow> moved;
-+    BrowserMonitor monitor(BrowserMonitor::Events{
-+        .moved =
-+            [&](const BrowserWindow &window) {
-+                moved = window;
-+            },
-+        .titleChanged = [](WindowId /*id*/, const QString & /*title*/) {},
-+        .minimized = [](WindowId /*id*/) {},
-+        .closed = [](WindowId /*id*/) {},
-+        .reordered = [] {},
-+    });
-+
-+    QProcess process;
-+    auto *hwnd = openWindow(process,
-+                            "$form.add_LocationChanged({"
-+                            "[System.Threading.Thread]::Sleep(1000) });");
-+    ASSERT_NE(nullptr, hwnd);
-+    pumpFor(2s);
-+    const auto windows = monitor.windows();
-+    const auto it = std::ranges::find(
-+        windows, reinterpret_cast<WindowId>(hwnd), &BrowserWindow::id);
-+    ASSERT_NE(windows.end(), it);
-+
-+    // "Move" in the window's menu
-+    PostMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE, 0);
-+    pumpFor(500ms);
-+    const auto place = it->rect.translated(30, 40);
-+    setPlace(hwnd, nullptr, place.topLeft(), SWP_NOZORDER);
-+    EXPECT_TRUE(pumpUntil(
-+        [&] {
-+            return moved && moved->rect == place;
-+        },
-+        500ms));
-+
-+    process.kill();
-+    EXPECT_TRUE(process.waitForFinished());
 +}
 +
 +#endif
@@ -9088,10 +9019,10 @@ index 0000000000000000000000000000000000000000..3c5032f76f43d3b5652fe6e5f30197fc
 +}
 diff --git a/tests/src/StreamTracker.cpp b/tests/src/StreamTracker.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..84b912d48709ed36a2536c7cad3f760068bcabe8
+index 0000000000000000000000000000000000000000..8e51317484a56630f77a1af48a48cebbb34b59f1
 --- /dev/null
 +++ b/tests/src/StreamTracker.cpp
-@@ -0,0 +1,2543 @@
+@@ -0,0 +1,2587 @@
 +// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
 +//
 +// SPDX-License-Identifier: MIT
@@ -10687,8 +10618,52 @@ index 0000000000000000000000000000000000000000..84b912d48709ed36a2536c7cad3f7600
 +    // 5 pixels are too much, 4 aren't
 +    EXPECT_TRUE(desktop.send(page("A", "a", RIGHT + QPoint(15, 0))));
 +    EXPECT_EQ(desktop.views[1].placement.chat, chatAt(RIGHT).translated(20, 0));
-+    EXPECT_TRUE(desktop.send(page("A", "a", RIGHT + QPoint(16, 0))));
-+    EXPECT_EQ(desktop.views[1].placement.chat, chatAt(RIGHT).translated(16, 0));
++    EXPECT_TRUE(desktop.send(page("A", "b", RIGHT + QPoint(16, 0))));
++    EXPECT_EQ(desktop.shown(1), "b");
++    // But the chat doesn't go back by these 4
++    EXPECT_EQ(desktop.views[1].placement.chat, chatAt(RIGHT).translated(20, 0));
++}
++
++TEST(StreamTracker, PageIsLaterThanItsWindow)
++{
++    Desktop desktop({firefox(1, LEFT, "a")});
++    EXPECT_TRUE(desktop.send(page("A", "a")));
++    desktop.move(1, {300, 0});
++
++    // Firefox tells the new place of the window, but the old one of the page
++    const auto late = [](QPoint window, QPoint page_) {
++        auto state = page("A", "a", window);
++        state.pageScreen = page_ + QPoint(8, 93);
++        return state;
++    };
++    const auto moved = LEFT + QPoint(300, 0);
++    EXPECT_TRUE(desktop.send(late(moved, LEFT)));
++    EXPECT_EQ(desktop.views[1].placement.chat, chatAt(moved));
++
++    // Changes in the page still count
++    auto state = late(moved, LEFT);
++    state.chat.adjust(0, 100, 0, 0);
++    EXPECT_TRUE(desktop.send(state));
++    EXPECT_EQ(desktop.views[1].placement.chat,
++              chatAt(moved).adjusted(0, 100, 0, 0));
++
++    // A window with another size can have its page elsewhere
++    auto &window = desktop.window(1);
++    window.rect.adjust(0, 0, 0, 20);
++    window.frame = window.rect;
++    desktop.move(1, {0, 0});
++    state = page("A", "a", moved);
++    state.window.adjust(0, 0, 0, 20);
++    state.pageScreen = moved + QPoint(8, 113);
++    EXPECT_TRUE(desktop.send(state));
++    EXPECT_EQ(desktop.views[1].placement.chat, chatAt(moved).translated(0, 20));
++
++    // The same without a change of the size, once the window is still
++    desktop.goTo(1s);
++    state = page("A", "a", moved);
++    state.window.adjust(0, 0, 0, 20);
++    EXPECT_TRUE(desktop.send(state));
++    EXPECT_EQ(desktop.views[1].placement.chat, chatAt(moved));
 +}
 +
 +TEST(StreamTracker, NoPositionForHalfASecondHides)

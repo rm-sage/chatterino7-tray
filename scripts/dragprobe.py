@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
                 left, top, right, _ = desktop.frame(page.hwnd)
                 start = (right - 260, top + 18)
                 path = [(start[0] + int(300 * math.sin(i / 25)),
-                         start[1] + int(100 * math.sin(i / 14)) + 101) for i in range(190)]
+                         start[1] + int(100 * math.sin(i / 14)) + 101) for i in range(380)]
                 with desktop.Watcher(lambda: (desktop.frame(page.hwnd)[:2], desktop.rect(page.hwnd)[:2],
                                               desktop.rect(overlay)[:2]), 0.001) as watcher:
                     desktop.drag(start, path, 0.016)
@@ -39,6 +39,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
                         run.append((round((at - first[0]) * 1000), v))
                         if len(run) > len(best):
                             best = list(run)
+                if has_script and name == "firefox":
+                    from collections import Counter
+                    print("    page in window, as the messages say:", Counter(
+                        (m["page"]["screenX"] - m["window"]["x"], m["page"]["screenY"] - m["window"]["y"])
+                        for m in page.app.messages))
                 if has_script:
                     for at, v in best[:12]:
                         print("    ", at, "frame", v[0], "rect", v[1], "chat", v[2])

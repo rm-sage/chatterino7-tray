@@ -197,17 +197,9 @@ jobs:
           Get-Content release/version.json
 
       # TEMPORARY
-      - name: Cold start
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          pip install --require-hashes --only-binary :all: -r build/fork/scripts/requirements.txt
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          python -u build/fork/scripts/cold.py build/Chatterino2
       - name: Collect the app
         run: |
           Copy-Item -Recurse build/Chatterino2 app
-          Copy-Item build/bin/chatterino.pdb app/
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: app
@@ -399,16 +391,6 @@ jobs:
           done
           echo "::error::Unit tests failed: $failed"
           exit 1
-
-      # TEMPORARY
-      - name: Without the drag timer
-        if: always()
-        continue-on-error: true
-        working-directory: build-test
-        env:
-          QT_QPA_PLATFORM: minimal
-          OVERLAY_RED: drag
-        run: bin/chatterino-test.exe --gtest_filter=BrowserMonitor*
 
   publish:
     needs: [prepare, build, unit-tests]

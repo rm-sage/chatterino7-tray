@@ -1,17 +1,17 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: rm-sage <10146713+rm-sage@users.noreply.github.com>
-Date: Sat, 26 Dec 2026 18:29:09 -0500
+Date: Sat, 26 Dec 2026 19:07:04 -0500
 Subject: [PATCH] TEMPORARY: rules that can be turned off
 
 ---
- src/singletons/Settings.cpp             |   3 +-
- src/singletons/StreamOverlays.cpp       |   8 +
- src/singletons/StreamTracker.cpp        |  17 +-
- src/util/BrowserMonitor.cpp             |   6 +-
- src/util/Diag.hpp                       | 239 ++++++++++++++++++++++++
- src/widgets/StreamOverlay.cpp           |   7 +
- src/widgets/helper/OverlayPlacement.cpp |  22 ++-
- 7 files changed, 294 insertions(+), 8 deletions(-)
+ src/singletons/Settings.cpp             |  3 ++-
+ src/singletons/StreamOverlays.cpp       |  7 +++++++
+ src/singletons/StreamTracker.cpp        | 19 +++++++++++++++++--
+ src/util/BrowserMonitor.cpp             |  4 +++-
+ src/util/Diag.hpp                       | 13 +++++++++++++
+ src/widgets/StreamOverlay.cpp           |  7 +++++++
+ src/widgets/helper/OverlayPlacement.cpp | 24 +++++++++++++++++++-----
+ 7 files changed, 68 insertions(+), 9 deletions(-)
  create mode 100644 src/util/Diag.hpp
 
 diff --git a/src/singletons/Settings.cpp b/src/singletons/Settings.cpp
@@ -36,7 +36,7 @@ index 799c7e1883f248cc965d80c3fdd0184ed26a8e85..6c49349be406d6e1feb9223ac5f77c2b
          return pajlada::Settings::SettingManager::SaveResult::Skipped;
      }
 diff --git a/src/singletons/StreamOverlays.cpp b/src/singletons/StreamOverlays.cpp
-index 19ac1aedb4fbdd80283068076ea7dde25008e35e..3d231300d3b16afba9fa20fca8a5961552670738 100644
+index 19ac1aedb4fbdd80283068076ea7dde25008e35e..ca1bc910b0a54ec3a4addec7eae0cc3278a2d4b2 100644
 --- a/src/singletons/StreamOverlays.cpp
 +++ b/src/singletons/StreamOverlays.cpp
 @@ -26,6 +26,7 @@
@@ -47,15 +47,7 @@ index 19ac1aedb4fbdd80283068076ea7dde25008e35e..3d231300d3b16afba9fa20fca8a59615
  
  namespace {
  
-@@ -287,6 +288,7 @@ void StreamOverlays::applySettings()
- 
- void StreamOverlays::start()
- {
-+    diag::watchThisThread();
-     this->tracker_ = std::make_unique<StreamTracker>(
-         [this] {
-             return this->isQuitting_ ? std::vector<BrowserWindow>()
-@@ -400,6 +402,12 @@ void StreamOverlays::shutDown()
+@@ -400,6 +401,12 @@ void StreamOverlays::shutDown()
  
  void StreamOverlays::listen()
  {
@@ -69,7 +61,7 @@ index 19ac1aedb4fbdd80283068076ea7dde25008e35e..3d231300d3b16afba9fa20fca8a59615
      if (this->server_->port() != port)
      {
 diff --git a/src/singletons/StreamTracker.cpp b/src/singletons/StreamTracker.cpp
-index 31ed3ede26f4647e5da3767d76f36288636c1001..d433687b8b68028197bb818083f7eaeb2417977b 100644
+index 63db59e1efee9c59db3466d1ff4845c8f804780d..4fdcf49925dfab3e7d77c03e22b5681d13cc20d8 100644
 --- a/src/singletons/StreamTracker.cpp
 +++ b/src/singletons/StreamTracker.cpp
 @@ -7,6 +7,8 @@
@@ -124,19 +116,28 @@ index 31ed3ede26f4647e5da3767d76f36288636c1001..d433687b8b68028197bb818083f7eaeb
      see(*this->findOrAdd(window.id), window, now);
      this->sync();
  }
+@@ -375,7 +390,7 @@ std::optional<QRect> StreamTracker::findChat(const Overlay &overlay,
+     // Even then, the page's place can be older than the window's. But in the
+     // window, it's the same as before.
+     auto state = tab.state;
+-    if (overlay.stillPage && overlay.stillPage->second == window.rect.size())
++    if (!diag::red("drag") && overlay.stillPage && overlay.stillPage->second == window.rect.size())
+     {
+         state.pageScreen =
+             (window.rect.topLeft() + overlay.stillPage->first) / state.dpr;
 diff --git a/src/util/BrowserMonitor.cpp b/src/util/BrowserMonitor.cpp
-index 94804886db27ba39ca04ef4525a03bc99af2778c..e4680f6e6280cc70a49112826d8e24b87ee7bed0 100644
+index 1ad5aba909a73e9827750822e3d97825d6269cb6..52432b63e2253aabee17c981880067f2315643d2 100644
 --- a/src/util/BrowserMonitor.cpp
 +++ b/src/util/BrowserMonitor.cpp
-@@ -9,6 +9,7 @@
+@@ -8,6 +8,7 @@
+ 
  #include <algorithm>
  #include <array>
- #include <chrono>
 +#include "util/Diag.hpp"
  #include <optional>
  #include <utility>
  
-@@ -129,7 +130,8 @@ bool canBeMainWindow(HWND hwnd)
+@@ -123,7 +124,8 @@ bool canBeMainWindow(HWND hwnd)
      // Minimized windows and those on other virtual desktops count as visible
      return IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr &&
             (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0 &&
@@ -146,38 +147,15 @@ index 94804886db27ba39ca04ef4525a03bc99af2778c..e4680f6e6280cc70a49112826d8e24b8
             (cloakOf(hwnd) & DWM_CLOAKED_APP) == 0;
  }
  
-@@ -480,7 +482,7 @@ void BrowserMonitor::handleEvent(uint32_t event, WindowId id)
-         this->events_.minimized(id);
-         return;
-     }
--    if (event == EVENT_SYSTEM_MOVESIZESTART)
-+    if (event == EVENT_SYSTEM_MOVESIZESTART && !diag::red("drag"))
-     {
-         // Windows only tells that the window moved once its program is done
-         // with that, which can take long in Firefox
 diff --git a/src/util/Diag.hpp b/src/util/Diag.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d6e1862625c35bc5f028f8f996cdd08734fe0a4
+index 0000000000000000000000000000000000000000..c915565ed779c4616079622a5f02a987b78f12ec
 --- /dev/null
 +++ b/src/util/Diag.hpp
-@@ -0,0 +1,239 @@
-+// TEMPORARY: writes down what the calling thread does while it's blocked
+@@ -0,0 +1,13 @@
++// TEMPORARY
 +#pragma once
-+#include <Windows.h>
-+#include <DbgHelp.h>
-+#include <Psapi.h>
-+#pragma comment(lib, "Dbghelp.lib")
-+#include <QTimer>
-+#include <QCoreApplication>
-+
-+#include <atomic>
-+#include <chrono>
-+#include <cstdio>
-+#include <map>
-+#include <set>
-+#include <string>
-+#include <thread>
-+#include <vector>
++#include <QString>
 +
 +namespace chatterino::diag {
 +
@@ -185,218 +163,6 @@ index 0000000000000000000000000000000000000000..0d6e1862625c35bc5f028f8f996cdd08
 +{
 +    static const auto value = qEnvironmentVariable("OVERLAY_RED");
 +    return value == name;
-+}
-+
-+using Clock = std::chrono::steady_clock;
-+constexpr int DEPTH = 90;
-+struct Stack {
-+    DWORD64 at[DEPTH];
-+    int size;
-+};
-+
-+inline void capture(HANDLE thread, Stack &stack)
-+{
-+    stack.size = 0;
-+    if (SuspendThread(thread) == DWORD(-1))
-+    {
-+        return;
-+    }
-+    alignas(16) CONTEXT context{};
-+    context.ContextFlags = CONTEXT_FULL;
-+    if (GetThreadContext(thread, &context))
-+    {
-+        while (stack.size < DEPTH && context.Rip != 0)
-+        {
-+            stack.at[stack.size++] = context.Rip;
-+            DWORD64 base = 0;
-+            auto *entry = RtlLookupFunctionEntry(context.Rip, &base, nullptr);
-+            if (entry == nullptr)
-+            {
-+                if (context.Rsp == 0)
-+                {
-+                    break;
-+                }
-+                context.Rip = *reinterpret_cast<DWORD64 *>(context.Rsp);
-+                context.Rsp += 8;
-+                continue;
-+            }
-+            void *data = nullptr;
-+            DWORD64 frame = 0;
-+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, entry,
-+                             &context, &data, &frame, nullptr);
-+        }
-+    }
-+    ResumeThread(thread);
-+}
-+
-+inline std::string nameOf(DWORD64 address)
-+{
-+    HMODULE module = nullptr;
-+    char path[MAX_PATH] = "?";
-+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-+                           reinterpret_cast<LPCSTR>(address), &module))
-+    {
-+        GetModuleBaseNameA(GetCurrentProcess(), module, path, MAX_PATH);
-+    }
-+    alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 512];
-+    auto *symbol = reinterpret_cast<SYMBOL_INFO *>(buffer);
-+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-+    symbol->MaxNameLen = 500;
-+    DWORD64 offset = 0;
-+    std::string name = path;
-+    name += "!";
-+    if (SymFromAddr(GetCurrentProcess(), address, &offset, symbol))
-+    {
-+        name += std::string(symbol->Name).substr(0, 110) + "+" +
-+                std::to_string(offset);
-+    }
-+    else
-+    {
-+        name += "+" +
-+                std::to_string(address - reinterpret_cast<DWORD64>(module));
-+    }
-+    return name;
-+}
-+
-+inline std::set<std::string> modules()
-+{
-+    HMODULE list[1024];
-+    DWORD size = 0;
-+    std::set<std::string> names;
-+    if (EnumProcessModules(GetCurrentProcess(), list, sizeof(list), &size))
-+    {
-+        for (DWORD i = 0; i < size / sizeof(HMODULE) && i < 1024; i++)
-+        {
-+            char name[MAX_PATH];
-+            GetModuleBaseNameA(GetCurrentProcess(), list[i], name, MAX_PATH);
-+            names.insert(name);
-+        }
-+    }
-+    return names;
-+}
-+
-+inline double cpuOf(HANDLE thread)
-+{
-+    FILETIME created, exited, kernel, user;
-+    GetThreadTimes(thread, &created, &exited, &kernel, &user);
-+    const auto value = [](FILETIME t) {
-+        return ((DWORD64(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 1e4;
-+    };
-+    return value(kernel) + value(user);
-+}
-+
-+struct Block {
-+    double start;
-+    double length;
-+    double cpu;
-+    std::vector<Stack> stacks;
-+    std::set<std::string> loaded;
-+};
-+
-+inline void write(FILE *file, const std::vector<Block> &blocks)
-+{
-+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
-+    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
-+    for (const auto &block : blocks)
-+    {
-+        fprintf(file, "BLOCK at %.0f ms, %.0f ms long, CPU %.0f ms, %zu samples\n",
-+                block.start, block.length, block.cpu, block.stacks.size());
-+        for (const auto &name : block.loaded)
-+        {
-+            fprintf(file, "  loaded %s\n", name.c_str());
-+        }
-+        // Runs of samples whose outer frames are the same, by the innermost
-+        // functions
-+        std::vector<std::pair<std::string, int>> runs;
-+        for (const auto &stack : block.stacks)
-+        {
-+            std::string text;
-+            for (int i = 0; i < stack.size; i++)
-+            {
-+                text += "    " + nameOf(stack.at[i]) + "\n";
-+            }
-+            if (runs.empty() || runs.back().first != text)
-+            {
-+                runs.emplace_back(text, 0);
-+            }
-+            runs.back().second++;
-+        }
-+        for (const auto &[text, count] : runs)
-+        {
-+            fprintf(file, "  %d samples:\n%s", count, text.c_str());
-+        }
-+    }
-+    fprintf(file, "END\n");
-+    fflush(file);
-+}
-+
-+inline void watchThisThread()
-+{
-+    static bool isStarted = false;
-+    const auto path = qEnvironmentVariable("OVERLAY_DIAG");
-+    if (isStarted || path.isEmpty())
-+    {
-+        return;
-+    }
-+    isStarted = true;
-+    static std::atomic<Clock::rep> beat{Clock::now().time_since_epoch().count()};
-+    auto *timer = new QTimer(QCoreApplication::instance());
-+    timer->setTimerType(Qt::PreciseTimer);
-+    QObject::connect(timer, &QTimer::timeout, [] {
-+        beat = Clock::now().time_since_epoch().count();
-+    });
-+    timer->start(10);
-+
-+    HANDLE thread = nullptr;
-+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
-+                    GetCurrentProcess(), &thread, 0, FALSE,
-+                    DUPLICATE_SAME_ACCESS);
-+    std::thread([thread, path = path.toStdString()] {
-+        const auto start = Clock::now();
-+        const auto ms = [](Clock::duration d) {
-+            return std::chrono::duration<double, std::milli>(d).count();
-+        };
-+        std::vector<Block> blocks;
-+        auto before = modules();
-+        auto cpu = cpuOf(thread);
-+        while (Clock::now() - start < std::chrono::seconds(20))
-+        {
-+            Sleep(25);
-+            const Clock::time_point last{Clock::duration(beat.load())};
-+            if (Clock::now() - last < std::chrono::milliseconds(120))
-+            {
-+                cpu = cpuOf(thread);
-+                continue;
-+            }
-+            Block block;
-+            block.start = ms(last - start);
-+            block.stacks.reserve(1000);
-+            while (Clock::duration(beat.load()) == last.time_since_epoch() &&
-+                   block.stacks.size() < 1000)
-+            {
-+                block.stacks.emplace_back();
-+                capture(thread, block.stacks.back());
-+                Sleep(20);
-+            }
-+            block.length = ms(Clock::now() - last);
-+            block.cpu = cpuOf(thread) - cpu;
-+            auto now = modules();
-+            for (const auto &name : now)
-+            {
-+                if (!before.contains(name))
-+                {
-+                    block.loaded.insert(name);
-+                }
-+            }
-+            before = std::move(now);
-+            blocks.push_back(std::move(block));
-+        }
-+        FILE *file = nullptr;
-+        fopen_s(&file, path.c_str(), "w");
-+        write(file, blocks);
-+        fclose(file);
-+    }).detach();
 +}
 +
 +}  // namespace chatterino::diag
@@ -433,7 +199,7 @@ index cb26c23aee4ad0684321d5c8ce5d0f1270f38ad0..667fae1b0a7cdfa86ce2d6a3a0cb1d68
      };
      setBlocked(*split, true);
 diff --git a/src/widgets/helper/OverlayPlacement.cpp b/src/widgets/helper/OverlayPlacement.cpp
-index 708c223330e5a93745eae664130f0abfb8f34cae..df7a5d031f38b0c4687c297d4abf5dce96e846ce 100644
+index 708c223330e5a93745eae664130f0abfb8f34cae..04d31a730f6209d98c44d0487e55c1f95bca0424 100644
 --- a/src/widgets/helper/OverlayPlacement.cpp
 +++ b/src/widgets/helper/OverlayPlacement.cpp
 @@ -6,7 +6,7 @@
@@ -462,6 +228,15 @@ index 708c223330e5a93745eae664130f0abfb8f34cae..df7a5d031f38b0c4687c297d4abf5dce
                 QWidget::find(reinterpret_cast<WId>(rootOwner(hwnd)))) !=
             nullptr;
  }
+@@ -239,7 +240,7 @@ bool stackWindows([[maybe_unused]] const QWidget &overlay,
+         }
+     }
+     else if (!between || !between->empty() ||
+-             (!isIn && coversWindowOf(lower, hwnd)))
++             (!isIn && !diag::red("bubble") && coversWindowOf(lower, hwnd)))
+     {
+         // Not after one of the overlay's own windows
+         auto *above = GetWindow(lower, GW_HWNDPREV);
 @@ -251,6 +252,19 @@ bool stackWindows([[maybe_unused]] const QWidget &overlay,
                       RESTACK_FLAGS);
      }

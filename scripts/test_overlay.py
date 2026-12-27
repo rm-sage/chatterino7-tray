@@ -252,7 +252,7 @@ def click_the_covered_chat(stage, first, driver):
         time.sleep(1)
         stage.shot("before")
         assert order() == ("chat 2", "browser 2", "chat 1", "browser 1")
-        with desktop.Watcher(order) as watcher:
+        with desktop.Watcher(order, interval=0) as watcher:
             stage.click_input(chat)
             clicked = time.monotonic()
             time.sleep(3)
@@ -267,7 +267,9 @@ def click_the_covered_chat(stage, first, driver):
     assert watcher.log[-1][0] - clicked < 0.5, "the order changes all the time"
     wrong = watcher.spans(lambda value: "chat 2" not in value or
                           value.index("chat 2") > value.index("browser 2"))
-    assert max(wrong, default=0) < 0.1
+    print(f"  chat 2 behind its browser or hidden: {len(wrong)} times, up to "
+          f"{max(wrong, default=0) * 1000:.0f} ms")
+    assert max(wrong, default=0) < 0.02
     assert desktop.windows_between(chat, first.hwnd) == []
     assert desktop.windows_between(other_chat, second.hwnd) == []
 
@@ -350,6 +352,29 @@ def test_other_window_stays_on_top(stage):
             assert desktop.window_at(x, y) == other
         stage.shot("other")
         assert stage.overlay("alpha")
+
+
+def test_under_a_window_of_the_browser(stage):
+    """Such as Edge's question whether it should save a password"""
+    stage.start_app()
+    stage.start_browser()
+    page = stage.open("alpha")
+    left, top, right, bottom = browsers.marker_rect()
+    area = (left - 100, top + 50, left + 200, top + 250)
+    x, y = left + 100, top + 150
+    with other_window(area, "belongs-to", str(page.hwnd)) as bubble:
+        assert desktop.window_at(x, y) == bubble
+        page.send()
+        overlay = stage.wait_shown("alpha")
+        time.sleep(0.5)
+        stage.shot("bubble")
+        assert desktop.window_at(x, y) == bubble
+        assert desktop.window_at(x, y + 200) == overlay
+        # From the chat, the user can't get behind it
+        with page.repeating():
+            stage.click_input(overlay)
+            time.sleep(0.5)
+            assert desktop.windows_between(overlay, page.hwnd) == []
 
 
 def test_click_brings_the_browser_along(stage):
@@ -605,12 +630,13 @@ def test_drag(stage):
     # An empty part of the tab bar
     start = (right - 260, top + 18)
     path = [(start[0] + int(300 * math.sin(i / 25)),
-             start[1] + int(100 * math.sin(i / 14)) + 101) for i in range(190)]
+             start[1] + int(100 * math.sin(i / 14)) + 101) for i in range(380)]
     with desktop.Watcher(lambda: (desktop.frame(page.hwnd)[:2],
                                   desktop.rect(overlay)[:2])) as watcher:
         used = desktop.cpu_seconds(stage.app.process._handle)
         desktop.drag(start, path, 0.016)
         used = desktop.cpu_seconds(stage.app.process._handle) - used
+        duration = time.monotonic() - watcher.log[0][0]
         time.sleep(1)
     places = {window for _, (window, _) in watcher.log}
     assert len(places) > 50, "the browser wasn't dragged"
@@ -624,7 +650,9 @@ def test_drag(stage):
     print(f"  {len(places)} places; behind by up to {most} px, for up to "
           f"{longest * 1000:.0f} ms; {len(wrong)} times, "
           f"{sum(wrong) * 1000:.0f} ms in all; CPU time {used:.2f} s")
-    assert sum(wrong) <= 0.3
+    # The chat can only follow, so it's a little late after each step
+    assert longest < 0.05
+    assert sum(wrong) < 0.3 * duration
     assert stage.overlay("alpha") == overlay
     stage.assert_covers(page, "after dragging")
 
