@@ -1,7 +1,21 @@
-52025042943
-test_overlay --only under_
-test_overlay --only over_each_other
-RED=own --only another_firefox
-RED=own --only over_each_other
-RED=own --only another_firefox
-RED=moved --only follows_and
+52029285648
+PROBE dragprobe
+PROBE ciprobe
+MEASURE --only test_drag
+GREEN --only under_
+MEASURE=drag --only test_drag
+MEASURE --only test_drag
+MEASURE=drag --only test_drag
+RED=bubble --only window_of_the_browser
+RED=own --only another_firefox @firefox
+RED=fallback --only another_firefox @firefox
+RED=fallback --only window_that_stays @firefox
+RED=pip --only picture @firefox
+RED=silence --only silent
+RED=listen --only real_userscript
+RED=title --only two_tabs
+RED=menu --only emote_menu_side
+RED=foreground --only never_takes
+RED=late --only new_channel_with
+RED=unsaved --only turning
+RED=raise --only click_brings

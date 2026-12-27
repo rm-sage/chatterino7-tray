@@ -270,14 +270,16 @@ def click_the_covered_chat(stage, first, driver):
     print(f"  chat 2 behind its browser or hidden: {len(wrong)} times, up to "
           f"{max(wrong, default=0) * 1000:.0f} ms")
     assert max(wrong, default=0) < 0.02
+    # It's never the one that has to make room
+    assert not [value for _, value in watcher.log if value[-1] == "chat 2"]
     assert desktop.windows_between(chat, first.hwnd) == []
     assert desktop.windows_between(other_chat, second.hwnd) == []
 
 
 def test_page_goes_silent(stage):
     page, _ = stage.begin()
-    # On a computer that has just started, Chatterino is busy after its first
-    # chat, see the report about the runs
+    # On a computer that has just started, Qt blocks Chatterino for some seconds
+    # while it reads the fonts for the first message in the chat
     start = time.monotonic()
     longest = quick = 0
     while quick < 5:

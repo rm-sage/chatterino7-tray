@@ -35,21 +35,51 @@ jobs:
         run: |
           read -r id < overlay-dev.txt
           gh run download "$id" -R "$GITHUB_REPOSITORY" -n app -D app
+          # RED=<rule> <arguments>   the case has to fail without this rule
+          # PROBE <script>           only measures
+          # GREEN <arguments>        the case has to pass
+          # MEASURE[=<rule>] <arguments>  only measures, with a case
+          # Only a surprise makes the run fail.
           status=0
-          while read -r script arguments; do
+          while read -r kind arguments; do
             unset OVERLAY_RED
-            if [[ $script = RED=* ]]; then
-              export OVERLAY_RED=${script#RED=}
-              echo "=== without the rule: $OVERLAY_RED"
-              sed -i 's/^ATTEMPTS = 3/ATTEMPTS = 1/' scripts/test_overlay.py
-              script=test_overlay
+            case $kind in
+            PROBE)
+              python -u scripts/$arguments.py app ${{ matrix.browser }} </dev/null || true
+              echo "SUMMARY probe $arguments: done" >> summary.txt
+              continue ;;
+            RED=*)
+              export OVERLAY_RED=${kind#RED=}
+              expected=fail
+              sed 's/^ATTEMPTS = 3/ATTEMPTS = 1/' scripts/test_overlay.py > scripts/test_overlay_once.py
+              script=test_overlay_once ;;
+            MEASURE*)
+              rule=${kind#MEASURE}
+              [ -z "$rule" ] || export OVERLAY_RED=${rule#=}
+              expected=any
+              sed 's/^ATTEMPTS = 3/ATTEMPTS = 1/' scripts/test_overlay.py > scripts/test_overlay_once.py
+              script=test_overlay_once ;;
+            GREEN)
+              expected=pass
+              script=test_overlay ;;
+            esac
+            echo "=== $kind $arguments"
+            only=
+            # "@firefox" at the end: the rule has no effect in the other browser
+            if [[ $arguments = *@* ]]; then
+              only=${arguments##*@}
+              arguments=${arguments%@*}
             fi
-            if [[ $arguments = both* ]]; then
-              python -u scripts/$script.py app ${arguments#both} </dev/null || status=1
-            else
-              python -u scripts/$script.py app --browser ${{ matrix.browser }} $arguments </dev/null || status=1
-            fi
+            [[ -n $only && $only != ${{ matrix.browser }} ]] && continue
+            python -u scripts/$script.py app --browser ${{ matrix.browser }} $arguments </dev/null > case.log 2>&1 && got=pass || got=fail
+            # The commands in it would make annotations
+            sed 's/^::[a-z]*::/(annotation) /' case.log
+            verdict=ok
+            [ $expected = any ] || [ $got = $expected ] || { verdict=SURPRISE; status=1; }
+            reason=$(grep -a "Error" case.log | grep -v "^ " | tail -1 || true)
+            echo "SUMMARY $verdict: $kind $arguments: expected $expected, got $got $reason" >> summary.txt
           done < <(tail -n +2 overlay-dev.txt | grep .)
+          cat summary.txt
           exit $status
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
