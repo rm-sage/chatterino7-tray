@@ -1,6 +1,7 @@
 52025042943
-dragprobe
+test_overlay --only under_
 test_overlay --only over_each_other
-test_overlay --only another_firefox
 RED=own --only another_firefox
-RED=fallback --only another_firefox
+RED=own --only over_each_other
+RED=own --only another_firefox
+RED=moved --only follows_and
