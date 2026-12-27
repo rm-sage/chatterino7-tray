@@ -134,6 +134,11 @@ If any step fails, nothing is published, the installed version keeps working,
 and an issue labeled `update-failed` is opened. [FIXING.md](FIXING.md) describes
 how to resolve it.
 
+Browsers and Twitch change without a new Chatterino7, too. So
+[another workflow](.github/workflows/monthly.yml) runs all tests once a month,
+and opens an issue labeled `monthly-test-failed` if something doesn't work
+anymore.
+
 The userscript has [its own workflow](.github/workflows/userscript.yml), so it
 can be fixed without a new Chatterino. After its tests pass, the script goes to
 the branch `userscript-release`, and Violentmonkey updates it from there, usually

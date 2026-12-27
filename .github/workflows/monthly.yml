@@ -1,0 +1,37 @@
+# Between two releases of Chatterino7, nothing else notices that a new Firefox,
+# Edge or Windows, or Twitch itself, broke something
+name: Monthly test
+
+on:
+  schedule:
+    # GitHub starts it up to 7 hours late. The weekly repair on Mondays, 16:00 UTC,
+    # should already see the result.
+    - cron: "41 1 1 * *"
+  workflow_dispatch:
+
+concurrency:
+  group: monthly-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Two tries of everything can take over 5 hours. GitHub allows no more than 6.
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/test_monthly.sh
+      - run: bash scripts/monthly.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
