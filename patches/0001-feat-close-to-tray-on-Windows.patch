@@ -79,7 +79,7 @@ index 0000000000000000000000000000000000000000..72f60d057ec71b99b14180819f9d4622
 +}  // namespace chatterino
 diff --git a/src/common/TrayFork.hpp b/src/common/TrayFork.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7eae6d3c8edb7766459f068856ce56801b1f196a
+index 0000000000000000000000000000000000000000..a1fc807c23095a0ff43b8555c7d6129f6e79ff41
 --- /dev/null
 +++ b/src/common/TrayFork.hpp
 @@ -0,0 +1,20 @@
@@ -92,7 +92,7 @@ index 0000000000000000000000000000000000000000..7eae6d3c8edb7766459f068856ce5680
 +/// Bump this when the patch changes without a new upstream release, so that
 +/// existing installations are offered the rebuilt version.
 +/// The release workflow reads this value.
-+#define CHATTERINO_TRAY_REVISION "1"
++#define CHATTERINO_TRAY_REVISION "2"
 +
 +/// Version shown in, and compared by, the updater (e.g. 2.5.6+tray.1).
 +#define CHATTERINO_TRAY_VERSION \

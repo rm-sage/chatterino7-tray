@@ -1,0 +1,142 @@
+<!doctype html>
+<!--
+The parts of Twitch's channel page that the userscript looks for, for every
+path. ?title=... keeps that title, as a page does that is still loading.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<title>Twitch</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  [hidden] { display: none !important; }
+
+  /* The chat column is on the right, or on the left, below or above. As on
+     Twitch, it has no width, and the chat sticks out of it. */
+  #layout { display: flex; height: 100%; background: #fff; }
+  #layout.swapped { flex-direction: row-reverse; }
+  #layout.portrait { flex-direction: column; }
+  #layout.portrait.swapped { flex-direction: column-reverse; }
+  /* The player scrolls with the page, the chat doesn't */
+  main { flex: 1; min-width: 0; min-height: 0; margin-right: 340px; overflow-y: auto; scrollbar-width: none; }
+  .swapped > main { margin: 0 0 0 340px; }
+  /* In narrow windows, Twitch's chat lies over the player */
+  .portrait > main, .collapsed > main, .narrow > main { margin: 0; }
+  .persistent-player { height: 60%; background: #223; }
+  .video-player__container { height: 90%; }
+  .channel-root__player { height: 80%; }
+  #panels { height: 3000px; }
+
+  .right-column { position: relative; width: 0; height: 100%; }
+  .portrait > .right-column { width: 100%; height: 300px; }
+  .channel-root__right-column { position: absolute; right: 0; width: 340px; height: 100%; padding: 30px 0 0; }
+  .swapped .channel-root__right-column { left: 0; }
+  .portrait .channel-root__right-column { left: 0; width: 100%; }
+  .collapsed .channel-root__right-column { transform: translateX(340px); }
+  .collapsed.swapped .channel-root__right-column { transform: translateX(-340px); }
+  .hidden-column .channel-root__right-column { clip-path: inset(0 100% 0 0); }
+  div.chat-shell { height: 100%; padding: 10px; background: #f0f; }
+  section { height: 100%; background: #f0f; }
+
+  #pin { position: absolute; inset: 30px 0 auto; height: 50px; background: #ddd; }
+  #panel, #picker, #tab { position: absolute; inset: auto 0 0; height: 200px; background: #cdf; }
+  /* Between the points that are checked */
+  #card { position: absolute; left: 30px; top: 50px; width: 100px; height: 100px; background: #cdf; }
+  #above { position: absolute; inset: 0 0 auto; height: 25px; }
+  #corner, .over { position: fixed; background: #cfc; }
+  #corner { left: 0; top: 0; width: 60px; height: 60px; }
+</style>
+
+<!-- An add-on of FFZ puts this class on the body -->
+<body class="chat-shell">
+<div id="layout">
+  <main>
+    <div class="persistent-player">
+      <div class="video-player__container"><div class="channel-root__player">Player</div></div>
+    </div>
+    <button data-toggles="dialog">Dialog over the chat</button>
+    <button data-toggles="corner">Dialog somewhere else</button>
+    <button data-toggles="panel">Dialog in the column</button>
+    <button data-toggles="picker">Emote menu</button>
+    <button data-toggles="tab">Community tab</button>
+    <button data-toggles="card">User card</button>
+    <button data-toggles="pin">Pin</button>
+    <button data-toggles="tooltips">Tooltips</button>
+    <button id="fullscreen-player">Player in fullscreen</button>
+    <button id="fullscreen-page">Page in fullscreen</button>
+    <div id="panels"></div>
+  </main>
+  <div class="right-column">
+    <div class="channel-root__right-column">
+      <div class="chat-shell"><section data-test-selector="chat-room-component-layout">Messages</section></div>
+      <div id="above" role="dialog">A menu that isn't over the chat</div>
+      <div id="pin" hidden>Pinned message</div>
+      <div id="panel" role="dialog" hidden>Settings</div>
+      <div id="picker" data-a-target="emote-picker" hidden>Emotes</div>
+      <div id="card" class="viewer-card" hidden>User</div>
+      <div id="tab" hidden><div id="community-tab-content" style="height: 100%">Viewers</div></div>
+    </div>
+  </div>
+</div>
+
+<div id="dialog" class="over" hidden>Settings of another extension</div>
+<div id="corner" hidden>Small dialog</div>
+<div id="tooltips" hidden>
+  <div class="ffz__tooltip over">Tooltip</div>
+  <div id="seventv-tooltip-container" class="over">Tooltip</div>
+  <div class="tw-tooltip-wrapper over"><p>Tooltip</p></div>
+  <div role="tooltip" class="over">Tooltip</div>
+  <div class="celebration__overlay over">Confetti</div>
+</div>
+
+<script>
+  const $ = (selector) => document.querySelector(selector);
+  const layout = $('#layout');
+
+  function showTitle(title) {
+    const name = location.pathname.split('/')[1];
+    document.title = title ?? (name ? `${name} - Twitch` : 'Twitch - Home');
+  }
+
+  // Twitch replaces the chat when the channel changes
+  let changes = 0;
+  function replaceChat() {
+    const old = $('div.chat-shell');
+    const chat = old.cloneNode(true);
+    changes += 1;
+    chat.style.height = `${100 - 5 * (changes % 3)}%`;
+    old.replaceWith(chat);
+  }
+
+  function navigate(path, title) {
+    history.pushState(null, '', path);
+    replaceChat();
+    showTitle(title);
+  }
+  addEventListener('popstate', () => {
+    replaceChat();
+    showTitle();
+  });
+
+  // Fixed elements that lie over the chat
+  function cover(element) {
+    const chat = $('div.chat-shell').getBoundingClientRect();
+    for (const side of ['left', 'top', 'width', 'height']) {
+      element.style[side] = `${chat[side]}px`;
+    }
+  }
+  for (const button of document.querySelectorAll('[data-toggles]')) {
+    button.addEventListener('click', () => {
+      const element = document.getElementById(button.dataset.toggles);
+      for (const over of document.querySelectorAll(`#${element.id}.over, #${element.id} .over`)) {
+        cover(over);
+      }
+      element.hidden = !element.hidden;
+    });
+  }
+
+  $('#fullscreen-player').onclick = () => $('.persistent-player').requestFullscreen();
+  $('#fullscreen-page').onclick = () => document.documentElement.requestFullscreen();
+
+  showTitle(new URLSearchParams(location.search).get('title'));
+</script>

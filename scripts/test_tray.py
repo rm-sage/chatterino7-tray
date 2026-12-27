@@ -18,14 +18,14 @@ from ctypes import wintypes
 from pathlib import Path
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
-user32.SetProcessDPIAware()
+# Otherwise, Windows scales the positions
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 WM_CLOSE = 0x0010
 WM_CONTEXTMENU = 0x007B
 QT_TRAY_MESSAGE = 0x8000 + 101  # MYWM_NOTIFYICON in qwindowssystemtrayicon.cpp
 NIN_SELECT = 0x0400
 SW_MAXIMIZE = 3
-VK_UP, VK_RETURN = 0x26, 0x0D
 
 EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.PostMessageW.argtypes = [
@@ -82,14 +82,17 @@ def stays(what, condition, duration=2):
 
 
 class App:
-    def __init__(self, directory, close_behavior=None):
+    def __init__(self, directory, close_behavior=None, settings={}):
         self.directory = directory
-        settings = directory / "Settings"
-        shutil.rmtree(settings, ignore_errors=True)
-        settings.mkdir()
+        folder = directory / "Settings"
+        for old in (folder, directory / "Crashes"):
+            shutil.rmtree(old, ignore_errors=True)
+        folder.mkdir()
         if close_behavior:
-            (settings / "settings.json").write_text(json.dumps(
-                {"behaviour": {"closeButtonBehavior": close_behavior}}))
+            settings = {**settings,
+                        "behaviour": {"closeButtonBehavior": close_behavior}}
+        if settings:
+            (folder / "settings.json").write_text(json.dumps(settings))
         # The widths tell the windows apart
         layout = [
             {"type": "main", "x": 50, "y": 50, "width": 620, "height": 400,
@@ -97,26 +100,48 @@ class App:
             {"type": "popup", "x": 100, "y": 100, "width": 420, "height": 300,
              "tabs": []},
         ]
-        (settings / "window-layout.json").write_text(
+        (folder / "window-layout.json").write_text(
             json.dumps({"windows": layout}))
+        self.start()
+
+    def start(self, settle=2):
         self.process = self.launch()
-        self.main = wait_for("main window opens", lambda: self.find(620))
-        self.popup = wait_for("popup opens", lambda: self.find(420))
-        time.sleep(2)  # let startup settle
+        try:
+            self.main = wait_for("main window opens", lambda: self.find(620))
+            self.popup = wait_for("popup opens", lambda: self.find(420))
+            time.sleep(settle)
+        except BaseException:
+            # The caller has nothing that it could stop
+            self.process.kill()
+            self.process.wait()
+            raise
 
     def launch(self):
         return subprocess.Popen([self.directory / "chatterino.exe"],
                                 cwd=self.directory)
 
     def find(self, width):
-        # Allow for borders and DPI rounding
+        def fits(hwnd, actual):
+            scale = user32.GetDpiForWindow(wintypes.HWND(hwnd)) / 96
+            # Allow for borders and DPI rounding
+            return abs(actual - width * scale) < 40 * scale
+
         return next((hwnd for hwnd, visible, _, w in windows(self.process.pid)
-                     if visible and abs(w - width) < 40), None)
+                     if visible and fits(hwnd, w)), None)
 
     def tray(self):
         """Qt's message window. It only exists while there's a tray icon."""
         return next((hwnd for hwnd, _, title, _ in windows(self.process.pid)
                      if title == "QTrayIconMessageWindow"), None)
+
+    def menu(self):
+        def is_menu(hwnd):
+            name = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(wintypes.HWND(hwnd), name, 256)
+            return "Popup" in name.value
+
+        return next((hwnd for hwnd, visible, _, _ in windows(self.process.pid)
+                     if visible and is_menu(hwnd)), None)
 
     def running(self):
         return self.process.poll() is None
@@ -131,6 +156,21 @@ class App:
         self.close(self.main)
         wait_for("main window hides", lambda: not self.visible(self.main))
         wait_for("tray icon appears", self.tray)
+
+    def quit_from_tray(self):
+        user32.PostMessageW(self.tray(), QT_TRAY_MESSAGE, (200 << 16) | 200,
+                            WM_CONTEXTMENU)
+        menu = wait_for("the tray icon's menu opens", self.menu)
+        time.sleep(0.5)
+        # Its last entry. Not with keys, those may go to another program.
+        rect = wintypes.RECT()
+        user32.GetWindowRect(wintypes.HWND(menu), ctypes.byref(rect))
+        user32.SetCursorPos((rect.left + rect.right) // 2,
+                            rect.bottom - (rect.bottom - rect.top) // 5)
+        for flag in (2, 4):
+            time.sleep(0.2)
+            user32.mouse_event(flag, 0, 0, 0, 0)
+        self.assert_exits()
 
     def assert_restored(self):
         wait_for("main window shows", lambda: self.visible(self.main))
@@ -178,14 +218,7 @@ def test_tray(directory):
     stays("application keeps running", app.running)
 
     print(" quit from the tray menu")
-    user32.PostMessageW(app.tray(), QT_TRAY_MESSAGE, (200 << 16) | 200,
-                        WM_CONTEXTMENU)
-    time.sleep(1)
-    for key in (VK_UP, VK_RETURN):
-        user32.keybd_event(key, 0, 0, 0)
-        user32.keybd_event(key, 0, 2, 0)
-        time.sleep(0.2)
-    app.assert_exits()
+    app.quit_from_tray()
     layout = json.loads(
         (directory / "Settings" / "window-layout.json").read_text("utf-8"))
     assert any(w["type"] == "main" for w in layout["windows"]), layout
